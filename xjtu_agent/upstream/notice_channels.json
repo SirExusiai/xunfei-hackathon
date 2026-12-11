@@ -1,0 +1,450 @@
+{
+  "dean/jxtz": {
+    "name": "教务处 · 教学通知",
+    "url": "https://dean.xjtu.edu.cn/jxxx/jxtz2.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "xsc/tzgg": {
+    "name": "学生处（知心网） · 通知公告",
+    "url": "https://xsc.xjtu.edu.cn/xgdt/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "xsc/jzxj": {
+    "name": "学生处（知心网） · 奖助学金",
+    "url": "https://xsc.xjtu.edu.cn/xsjzz/jzxj.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "nic/tzgg": {
+    "name": "网络信息中心 · 通知公告",
+    "url": "https://nic.xjtu.edu.cn/xwzx/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "math/bkspy": {
+    "name": "数学与统计学院 · 本科生培养",
+    "url": "https://math.xjtu.edu.cn/rcpy/bkspy.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "math/xsgz": {
+    "name": "数学与统计学院 · 学生工作",
+    "url": "https://math.xjtu.edu.cn/xsgz/xshd.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "phy/tzgg": {
+    "name": "物理学院 · 通知公告",
+    "url": "https://phy.xjtu.edu.cn/glfw/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "chem/tzgg": {
+    "name": "化学学院 · 通知公告",
+    "url": "https://chem.xjtu.edu.cn/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "chem/xsgz": {
+    "name": "化学学院 · 学生工作",
+    "url": "https://chem.xjtu.edu.cn/xsgz/xgdt.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "fist/xwdt": {
+    "name": "前沿科学技术研究院 · 新闻公告",
+    "url": "https://fist.xjtu.edu.cn/xwgg/xwdt.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "mec/bks": {
+    "name": "机械工程学院 · 本科生通知",
+    "url": "https://mec.xjtu.edu.cn/index/tzgg/bks.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "ee/tzgg": {
+    "name": "电气工程学院 · 通知公告",
+    "url": "https://ee.xjtu.edu.cn/jzxx.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "ee/bks": {
+    "name": "电气工程学院 · 本科生",
+    "url": "https://ee.xjtu.edu.cn/jzxx/bks.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "epe/bks": {
+    "name": "能源与动力工程学院 · 本科生",
+    "url": "https://epe.xjtu.edu.cn/rcpy/bks.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "epe/szdt": {
+    "name": "能源与动力工程学院 · 学生工作",
+    "url": "https://epe.xjtu.edu.cn/szgz/szdt.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "automation/tzgg": {
+    "name": "自动化科学与工程学院 · 通知公告",
+    "url": "https://automation.xjtu.edu.cn/xwdt/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "dice/tzgg": {
+    "name": "信息与通信工程学院 · 通知公告",
+    "url": "https://dice.xjtu.edu.cn/xwgg/tzgg1.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "cybersec/tzgg": {
+    "name": "网络空间安全学院 · 通知公告",
+    "url": "https://cybersec.xjtu.edu.cn/xwzx/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "se/tzgg": {
+    "name": "软件学院 · 通知公告",
+    "url": "https://se.xjtu.edu.cn/xwgg/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "iair/tzgg": {
+    "name": "人工智能学院 · 通知公告",
+    "url": "https://iair.xjtu.edu.cn/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "mse/tzgg": {
+    "name": "材料科学与工程学院 · 通知公告",
+    "url": "https://mse.xjtu.edu.cn/xwgg/tzgg1.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "hsce/bkspy": {
+    "name": "人居环境与建筑工程学院 · 本科生培养",
+    "url": "https://hsce.xjtu.edu.cn/rcpy/bkspy.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "slst/tzgg": {
+    "name": "生命科学与技术学院 · 通知公告",
+    "url": "https://slst.xjtu.edu.cn/ggl/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "slst/bksjx": {
+    "name": "生命科学与技术学院 · 本科教务",
+    "url": "https://slst.xjtu.edu.cn/ggl/bksjxjw.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "sae/tzgg": {
+    "name": "航天航空学院 · 通知公告",
+    "url": "https://sae.xjtu.edu.cn/index/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "clet/tzgg": {
+    "name": "化学工程与技术学院 · 通知公告",
+    "url": "https://clet.xjtu.edu.cn/xwgg/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "ist/tzgg": {
+    "name": "仪器科学与技术学院 · 通知公告",
+    "url": "https://ist.xjtu.edu.cn/xwgg/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "sef/tzgg": {
+    "name": "经济与金融学院 · 通知公告",
+    "url": "https://sef.xjtu.edu.cn/xwzx/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "som/tzgg": {
+    "name": "管理学院 · 通知公告",
+    "url": "https://som.xjtu.edu.cn/xwgg/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "som/bks": {
+    "name": "管理学院 · 本科招培",
+    "url": "https://som.xjtu.edu.cn/zspy/bks.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "sppa/tzgg": {
+    "name": "公共政策与管理学院 · 通知公告",
+    "url": "https://sppa.xjtu.edu.cn/xwxx/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "rwxy/tzgg": {
+    "name": "人文社会科学学院 · 通知公告",
+    "url": "https://rwxy.xjtu.edu.cn/index/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "xmtxy/tzgg": {
+    "name": "新闻与新媒体学院 · 通知公告",
+    "url": "https://xmtxy.xjtu.edu.cn/xwgg/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "marx/tzgg": {
+    "name": "马克思主义学院 · 通知公告",
+    "url": "https://marx.xjtu.edu.cn/xwgg1/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "sfs/tzgg": {
+    "name": "外国语学院 · 通知公告",
+    "url": "https://sfs.xjtu.edu.cn/glfw/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "bjb/tzgg": {
+    "name": "钱学森学院 · 通知公告",
+    "url": "https://bjb.xjtu.edu.cn/xydt/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "innovation/jssc": {
+    "name": "创新创业学院 · 竞赛与大创通知",
+    "url": "https://due.xjtu.edu.cn/jxxx/jxtz2/jsdc.htm",
+    "selectors": {},
+    "tags": [
+      "竞赛大创"
+    ]
+  },
+  "wljsxy/tzgg": {
+    "name": "未来技术学院 · 通知公告",
+    "url": "https://wljsxy.xjtu.edu.cn/xwgg/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "fxy/tzgg": {
+    "name": "法学院 · 通知公告",
+    "url": "https://fxy.xjtu.edu.cn/index/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "med/tzgg": {
+    "name": "医学部 · 通知公告",
+    "url": "http://www.med.xjtu.edu.cn/tzgg.htm",
+    "selectors": {
+      "item_xpath": "//div[contains(concat(' ', normalize-space(@class), ' '), ' list2_con ')]//ul/li[.//a[@href]]",
+      "link_xpath": ".//a/@href",
+      "title_xpath": ".//a/@title",
+      "date_xpath": ".//span[contains(concat(' ', normalize-space(@class), ' '), ' date3 ')]//text()"
+    },
+    "tags": []
+  },
+  "jinhe/tzgg": {
+    "name": "金禾经济研究中心 · 通知公告",
+    "url": "https://jinhe.xjtu.edu.cn/xpfx/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "tyzx/bkjx": {
+    "name": "体育中心 · 本科教学",
+    "url": "https://tyzx.xjtu.edu.cn/rcpy/bkjx.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "sce/tzgg": {
+    "name": "继续教育学院 · 通知公告",
+    "url": "https://sce.xjtu.edu.cn/tzgg.htm",
+    "selectors": {
+      "item_xpath": "//div[contains(concat(' ', normalize-space(@class), ' '), ' article-list ') and contains(concat(' ', normalize-space(@class), ' '), ' news ')]//ul/a[li]",
+      "link_xpath": "./@href",
+      "title_xpath": "./@title",
+      "date_xpath": ".//span//text()"
+    },
+    "tags": []
+  },
+  "sie/xwtz": {
+    "name": "国际教育学院 · 新闻通知",
+    "url": "https://sie.xjtu.edu.cn/xwtz.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "jsdi/xygg": {
+    "name": "米兰理工联合设计与创新学院 · 学院公告",
+    "url": "https://jsdi.xjtu.edu.cn/zhxw/xygg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "gjcnpt/jxyx": {
+    "name": "国家储能技术产教融合创新平台 · 本科教学运行",
+    "url": "https://gjcnpt.xjtu.edu.cn/rcpy/bkspy/jxyx.htm",
+    "selectors": {
+      "item_xpath": "//li[contains(concat(' ', normalize-space(@class), ' '), ' wow ')][.//div[contains(concat(' ', normalize-space(@class), ' '), ' tm ')] and .//a[@href]]",
+      "link_xpath": ".//a/@href",
+      "title_xpath": ".//a/@title",
+      "date_xpath": ".//div[contains(concat(' ', normalize-space(@class), ' '), ' tm ')]//span/text()"
+    },
+    "tags": []
+  },
+  "nse/tzgg": {
+    "name": "卓越工程师学院 · 通知公告",
+    "url": "https://nse.xjtu.edu.cn/xwdt/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "pksy/tzgg": {
+    "name": "彭康书院 · 通知公告",
+    "url": "https://pksy.xjtu.edu.cn/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "wen/tzgg": {
+    "name": "文治书院 · 通知公告",
+    "url": "https://wen.xjtu.edu.cn/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "zlsy/tzgg": {
+    "name": "宗濂书院 · 通知公告",
+    "url": "https://zlsy.xjtu.edu.cn/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "qdsy/tzgg": {
+    "name": "启德书院 · 通知公告",
+    "url": "https://qdsy.xjtu.edu.cn/qdzx/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "cy/tzgg": {
+    "name": "仲英书院 · 通知公告（官网首页）",
+    "url": "https://cy.xjtu.edu.cn/",
+    "selectors": {
+      "item_xpath": "(//ul[.//span[contains(@class, 'date1')]])[1]/li",
+      "link_xpath": ".//a/@href",
+      "title_xpath": ".//a/@title",
+      "date_xpath": ".//span[contains(@class, 'date1')]//text()"
+    },
+    "tags": []
+  },
+  "lizhi/tzgg": {
+    "name": "励志书院 · 通知公告",
+    "url": "https://lizhi.xjtu.edu.cn/xwtz/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "cssy/tzgg": {
+    "name": "崇实书院 · 通知公告",
+    "url": "https://cssy.xjtu.edu.cn/tzgg.htm",
+    "selectors": {
+      "item_xpath": "//div[contains(concat(' ', normalize-space(@class), ' '), ' lis_fy ')]//ul/li[.//a[@href]]",
+      "link_xpath": ".//a/@href",
+      "title_xpath": ".//a/@title",
+      "date_xpath": ".//span[contains(concat(' ', normalize-space(@class), ' '), ' fy_time ')]//text()",
+      "detail_date_xpath": "//*[contains(concat(' ', normalize-space(@class), ' '), ' nr_time ')]//text()",
+      "detail_date_max": 20
+    },
+    "tags": []
+  },
+  "nanyang/tzgg": {
+    "name": "南洋书院 · 通知公告",
+    "url": "https://nanyang.xjtu.edu.cn/xwtz/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "bms/xgdt": {
+    "name": "基础医学院 · 学工动态",
+    "url": "https://bms.xjtu.edu.cn/xsgz/xgdt.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "sph/tzgg": {
+    "name": "公共卫生学院 · 通知公告",
+    "url": "https://sph.xjtu.edu.cn/xwzx/tzgg.htm",
+    "selectors": {
+      "item_xpath": "//div[contains(concat(' ', normalize-space(@class), ' '), ' ej_rightbot ')]",
+      "link_xpath": ".//dd/a/@href",
+      "title_xpath": ".//dd/a/@title",
+      "date_xpath": ".//dd/span/text()"
+    },
+    "tags": []
+  },
+  "pharm/tzgg": {
+    "name": "药学院 · 通知公告",
+    "url": "https://pharm.xjtu.edu.cn/xyzx/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "forensmed/tzgg": {
+    "name": "法医学院 · 通知公告",
+    "url": "https://forensmed.xjtu.edu.cn/xwgg/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "nursing/tzgg": {
+    "name": "护理学系 · 通知公告",
+    "url": "https://nursing.xjtu.edu.cn/xwgg/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  },
+  "xjtu2h/bksjy": {
+    "name": "第二附属医院（第二临床医学院） · 本科生教育",
+    "url": "http://www.2yuan.xjtu.edu.cn/defsyy/yxjy/bksjy.htm",
+    "selectors": {
+      "item_xpath": "//ul[contains(concat(' ', normalize-space(@class), ' '), ' lb-list ')]/li[.//a[@href]]",
+      "link_xpath": ".//a/@href",
+      "title_xpath": ".//a/@title",
+      "date_xpath": ".//span/text()",
+      "next_xpath": "//span[contains(concat(' ', normalize-space(@class), ' '), ' p_next ')]/a/@href"
+    },
+    "tags": []
+  },
+  "dental/tzgg": {
+    "name": "口腔医院（口腔医学院） · 通知公告",
+    "url": "https://www.dentalxjtu.com/xxzx1/tzgg.htm",
+    "selectors": {
+      "item_xpath": "//ul[contains(concat(' ', normalize-space(@class), ' '), ' nt4 ')]/li[.//a[@href]]",
+      "link_xpath": ".//a/@href",
+      "title_xpath": ".//h4//text()",
+      "date_xpath": ".//h6//text()",
+      "next_xpath": "//span[contains(concat(' ', normalize-space(@class), ' '), ' p_next ')]/a/@href"
+    },
+    "tags": []
+  },
+  "dental/bkjy": {
+    "name": "口腔医院（口腔医学院） · 本科教育",
+    "url": "https://www.dentalxjtu.com/rcpy/bkjy.htm",
+    "selectors": {
+      "item_xpath": "//ul[contains(concat(' ', normalize-space(@class), ' '), ' nt4 ')]/li[.//a[@href]]",
+      "link_xpath": ".//a/@href",
+      "title_xpath": ".//h4//text()",
+      "date_xpath": ".//h6//text()",
+      "next_xpath": "//span[contains(concat(' ', normalize-space(@class), ' '), ' p_next ')]/a/@href"
+    },
+    "tags": []
+  },
+  "ghi/tzgg": {
+    "name": "全球健康研究院 · 通知公告",
+    "url": "https://ghi.xjtu.edu.cn/xwxx/tzgg.htm",
+    "selectors": {
+      "item_xpath": "//div[contains(concat(' ', normalize-space(@class), ' '), ' list-con ')]/ul/li[.//a[@href]]",
+      "link_xpath": ".//a/@href",
+      "title_xpath": ".//a/@title",
+      "date_xpath": ".//span[contains(concat(' ', normalize-space(@class), ' '), ' date ')]/text()",
+      "next_xpath": "//a[normalize-space(.)='下页']/@href"
+    },
+    "tags": []
+  },
+  "sicmi/tzgg": {
+    "name": "国家医学攻关平台（中心） · 通知公告",
+    "url": "https://sicmi.xjtu.edu.cn/index/tzgg.htm",
+    "selectors": {},
+    "tags": []
+  }
+}

@@ -1,0 +1,85 @@
+# 命令与输出
+
+全局选项 `--json` 和 `--mock` 可放在命令前后。每级提供 `--help`。以下示例省略重复的 `--json`。
+
+| 命令 | 范围和输出 |
+| --- | --- |
+| `xjtu status` | 版本、模式、上海当天日期、本地会话摘要 |
+| `xjtu auth status` | `saved` 表示已保存；`--check --service lms` 可在线验证思源学堂。另可选 academic、attendance、library、card、fitness |
+| `xjtu auth login --role undergrad` | 本人交互登录。研究生用 graduate。可选 `--service lms` 或 `--service attendance`，遇到图形校验可加 `--captcha` |
+| `xjtu auth logout` | 清除本地会话 |
+| `xjtu schedule today`、`tomorrow` | 当天或次日的当前学期课程 |
+| `xjtu schedule week --next` | 下周一至日。省略 --next 表示本周，亦可用 --date YYYY-MM-DD 指定周。输出含 date/course/location/start_section/end_section/start/end，meta 含查询起止日期 |
+| `xjtu exams list` | 本科教务当前学期，输出 course/date/start/end/location。未公布时间的字段可为 null |
+| `xjtu grades list` | 当前身份可查询的已出成绩，含 course/credits/score/gpa。score 为展示字符串 |
+| `xjtu attendance list --page 1 --page-size 20` | 一页刷卡流水，含 time/location/status，valid 表示匹配到课次，invalid 表示未匹配。页满可查下一页 |
+| `xjtu classrooms search --campus 兴庆校区 --building 主楼A --date 2026-12-14 --section 3 --end-section 4` | 查询当天整个连续节段空闲的教室，含 campus/building/room/capacity/date/start_section/end_section。省略楼栋可查整个校区 |
+| `xjtu lms courses` | 思源学堂课程 id/course |
+| `xjtu lms assignments list` | 已发布作业，含 id/course_id/course/title/due_at/status。可用 --course-id 指定课程。--pending 仅保留已确认未提交的作业 |
+| `xjtu auth accounts`、`xjtu auth use 别名` | 列出本地配置，切换当前账号。推荐用 `xjtu --profile 别名 …` 为连续查询指定账号 |
+| `xjtu auth login --profile 本科 --role undergrad --qr --network webvpn` | 在个人终端完成网关和站点验证。教务、考勤、LMS 支持扫码；图书馆支持 WebVPN 密码登录；校园卡和体测仅直连 |
+| `xjtu schedule terms`、`xjtu schedule term --term 2026-2027-1` | 从考勤系统发现学期和日期，按所选学期展开课表，省略学期码查当前学期 |
+| `xjtu exams list --term 2026-2027-1`、`xjtu grades list --term 2026-2027-1` | 本科指定学期的考试或成绩；研究生成绩可省略 --term 取已公布数值成绩 |
+| `xjtu grades summary --course 数学 --course 物理` | 输入成绩列表中的课程全名。带学分的行计入总学分，均分与绩点各自按有效数值加权。查看 incomplete_count 了解缺项 |
+| `xjtu attendance records --from 2026-12-07 --to 2026-12-12` | 按节次返回 term/date/week/start_section/end_section/location/teacher/status，支持 --page、--page-size。可见 normal、late、absence、leave、pending、not_required、unknown |
+| `xjtu classrooms search --source public --campus 兴庆校区 --section 3` | 免登录的按日快照。meta.provider 区分 public 与 jwxt。可加 --export-svg 新文件名保存结果 |
+| `xjtu calendar list` | 教务处公开校历图片，字段 year/url。Mock 使用占位网址 |
+| `xjtu lms assignments show 201` | 作业状态及 attachments，每项含 id/name/size/allow_download |
+| `xjtu lms attachments download --assignment-id 201 --upload-id 301 --output 练习.txt` | 保存该作业允许下载的附件，返回 path/bytes |
+| `xjtu lms replays list --course-id 102`、`xjtu lms replays tracks --lesson-id 401` | 从课程发现回放活动，再查看各条轨道的 id、媒体类型、大小和可下载状态 |
+| `xjtu lms replays download --lesson-id 401 --track-id 501 --output 演示.y4m` | 按选定轨道下载。示例编号用于 Mock。真实文件扩展名依据 tracks 的 media_type 选择 |
+| `xjtu library floors`、`xjtu library areas --floor xingqing2floor` | 获取校区、楼层码和区域码。east 为兴庆、west 为雁塔、inno 为创新港 |
+| `xjtu library seats --area 区域码 --available`、`xjtu library booking` | 查看座位编号及可用性、本人当前预约。无预约返回 null |
+| `xjtu card balance`、`xjtu card transactions --from 2026-12-07 --to 2026-12-12` | 金额以分为单位；流水支持 --page、--page-size，total 为总数，records 为当页结果 |
+| `xjtu fitness years`、`xjtu fitness scores --year 2026` | 用 years 的 year_num 查询体测总分 total_score、等级 total_grade 及各 items |
+
+课表默认通过考勤系统及教学周换算。从本科教务取课表可显式加 `--source jwxt`。区分固定课表和临时调停课。研究生可以查询课表、成绩、考勤和 LMS；本科教务考试和教室接口有身份限制。
+
+日期采用上海时间。课表和考试的 start/end 为当天 HH:MM；作业 due_at 为含时区的 ISO 时间或 null。作业状态为 pending、submitted、unknown。安排整周任务时查询全部作业，把 unknown 单列待核实。仅查询 --pending 无法判断是否还有未知项。
+
+成功读取 `{"ok":true,"data":[],"meta":{"source":"xjtutoolbox","fetched_at":"2026-12-11T22:00:00+08:00"}}`。演示数据的 source 为 mock。失败读取 `{"ok":false,"error":{"code":"AUTH_EXPIRED","message":"登录状态已失效"}}`。
+
+| 退出码 | 错误与处理 |
+| --- | --- |
+| 0 | 成功。检查记录数、范围、来源 |
+| 2 | INVALID_ARGUMENT，按子命令帮助修正日期、节次、互斥参数 |
+| 3 | PROFILE_NOT_FOUND / AUTH_REQUIRED / AUTH_EXPIRED / AUTH_FAILED / INTERACTION_REQUIRED，转本人终端登录对应站点 |
+| 4 | DATA_UNAVAILABLE（如日期快照缺失）/ NETWORK_ERROR / UPSTREAM_ERROR / UPSTREAM_FORMAT，提示站点及失败原因；网络恢复后可重查，只据成功数据回答 |
+| 5 | UNSUPPORTED / ACCESS_DENIED，记录该身份或日期范围的缺口 |
+| 6 | FILE_EXISTS（请另选新文件）/ DEPENDENCY_MISSING / STATE_ERROR，检查真实模式依赖、本地会话权限 |
+| 1 / 130 | INTERNAL_ERROR / CANCELLED，分别表示内部错误和用户中止 |
+
+## 本科校园事务
+
+| 命令 | 办理方式 |
+| --- | --- |
+| `xjtu schedule changes --pages 3` | 查教务处公开课程安排中标题涉及调课、停开、补课、调休和教学安排的公告。核对原文及适用对象 |
+| `xjtu notices sources --keyword 学院` | 从上游本科与公共栏目目录查找编号。将 id 用于 notices list 或 subscribe 的 --source，例如 math/bkspy。栏目暂不可读时报错并可查看官网入口 |
+| `xjtu notices list --source courses --keyword 教学` | 查询公开通知。teaching 为教学通知，courses 为课程安排 |
+| `xjtu notices subscribe --keyword 考试` | 保存订阅。`subscriptions` 列出编号，`unsubscribe 编号` 删除。首次检查投递所查页中全部匹配项 |
+| `xjtu notices poll`、`xjtu notices watch --interval 300` | 单次检查或持续前台检查。新增通知写入终端 stderr。poll 的 data 为本轮新增，watch 退出时返回轮数与投递数。按订阅与链接去重 |
+| `xjtu notices subscribe --source courses --keyword 调课 --webhook-env XJTU_NOTICE_URL` | 从指定环境变量读取用户授权的 HTTPS Webhook，POST JSON 含 text 与 notice。确认接收端与公开内容后再启用。Mock 不发外部请求；接收端宜按 notice.url 去重 |
+| `xjtu library reserve --area 区域码 --seat 座位号 --confirm` | 确认后预约；换掉现有预约需再加 --swap。`library cancel --seat 座位号 --confirm` 取消 |
+| `xjtu library layout --area 区域码`、`xjtu library campus` | 查看座位坐标和状态，或当前账号的图书馆校区。确认后用 `library set-campus east --confirm` 切换校区，east/west/inno 对应兴庆、雁塔、创新港 |
+| `xjtu library manage --open` | 到馆后打开本人预约页，按页面提供的签到、暂离或返回按钮办理 |
+| `xjtu venues list`、`xjtu venues slots --venue-id 1 --date 2026-12-14` | 查体育场馆及可订时段。场馆使用直连，必要时 `auth login --service venue` |
+| `xjtu venues book --venue-id 1 --open --wait 180` | 在官方页面选择时段、完成滑块及确认；CLI 等待并返回该场馆新出现的本人订单。省略 --wait 只返回办理入口 |
+| `xjtu venues orders`、`xjtu venues cancel 订单编号 --confirm` | 查订单及学校记录的状态，按编号取消 |
+| `xjtu venues pay 订单编号 --open --wait 180` | 打开本人预订中订单的官方支付页；本人核对金额并付款。--wait 复核同一订单的新状态。付款凭证以支付渠道为准 |
+| `xjtu evaluations list` | 列出本人待评和已评的本科 QMS 问卷。可用 `auth login --service qms` 单独验证 |
+| `xjtu evaluations preview 问卷编号 --percent 85 --comment "本人评语"` | 按本人选定的比例和文字生成该份问卷的拟答内容。经本人确认，用相同参数调用 `evaluations submit` 并加 --confirm |
+| `xjtu card recharge --open --amount 20.00 --wait 180` | 进入校方充值说明，在移动交通大学完成支付。查找本人新出现、金额吻合的充值或圈存流水。在未核对时只返回 requires_user_action |
+| `xjtu lms assignments submit 201 --open` | 在已发布作业的学校页面办理；在自己的浏览器中使用同一账号。提交后用 `lms assignments show 201` 核对状态 |
+| `xjtu lms assignments submit 201 --file 实验报告.pdf --confirm` | 使用真实校园会话在浏览器中上传本人选定的文件并提交，支持重复传 --file。仅适用于明确未交作业。先安装 `python -m pip install ".[live,browser]"`，再运行 `python -m playwright install chromium` |
+| `xjtu lms archive --course-id 102 --output 课程.zip` | 归档指定课程。改用 --all 可一次归档本人全部课程。ZIP 包含 manifest.json、已发布资料、作业所附可下载文件及可下载回放；清单标记受限文件和仅有元数据的活动。目标须为新文件 |
+
+若用户从任课教师或校方通知确认了个人课次的变更，可用 `schedule today/tomorrow/week/term --changes-file 调课.json`。文件使用 UTF-8。下面的示例将同一节课从周一移到周二；每种 action 也可单独使用。结果的 meta.user_adjustments 标明使用了本人提供的调整。
+
+```json
+[
+  {"action":"cancel","date":"2026-12-14","course":"高等数学","start_section":1},
+  {"action":"add","date":"2026-12-15","course":"高等数学","location":"主楼A-101","start_section":1,"end_section":2}
+]
+```
+
+真实办理需要核对账号、对象和具体内容。收到 ACTION_UNVERIFIED，应先查座位预约、场馆订单、评教、作业或校园卡流水。禁止自动重试状态未知的写入。CONFIRMATION_REQUIRED 表示还需要用户授权。Webhook 投递失败返回 DELIVERY_FAILED。

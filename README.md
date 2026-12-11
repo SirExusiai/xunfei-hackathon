@@ -1,18 +1,56 @@
-# 科大讯飞黑客松
+# XJTU Agent CLI
 
-这是科大讯飞黑客松团队的开发仓库，用于跟踪需求、协作开发和审核代码。
+XJTU Agent CLI 是基于 [XJTUToolBox](https://github.com/yan-xiaoo/XJTUToolBox) 开发的独立比赛作品。项目复用 XJTUToolBox 的校园认证和服务接口，提供中文命令行、JSON 输出和 Agent Skill，让 Codex、Kimi Code、Claude Code 或 OpenClaw 能组合查询并办理校园事务。
 
-## 团队协作
+## 安装和登录
 
-1. 在 Issues 中登记功能需求或缺陷，明确验收标准。
-2. 从 `main` 创建工作分支，提交后向 `main` 发起 PR。
-3. 在 PR 中填写 `Closes #编号`，说明改动，并勾选作者提交前确认单的全部项目。
-4. PR 通过自动检查、获得至少一位队友批准并解决所有审查对话后，使用 Squash Merge 合并。
+安装 Python 3.11 或更高版本，在本项目目录打开终端，运行：
 
-详细流程见 [贡献指南](CONTRIBUTING.md)。
+```console
+python -m pip install ".[live]"
+xjtu auth login --qr
+xjtu schedule today
+```
 
-## 持续集成
+按终端提示用移动交通大学扫码。要用密码登录，运行 `xjtu auth login`。校外可加 `--network webvpn`。登录状态保存在本机，可用 `xjtu auth logout` 清除。如果终端找不到 `xjtu`，可用 `python -m xjtu_agent` 替代。
 
-`PR checklist` 检查 PR 描述中的作者确认单。`Repository sanity` 检查仓库骨架和 PR 模板。
+登录二维码、验证码、会话数据库和账号数据请保留在本机。含个人数据的下载、导出或截图可存到仓库内已忽略的 `local-exports/`，使用前请先创建该目录。
 
-目前是仓库初始化阶段的基础 CI。确定实际技术栈后，需要加入项目构建、单元测试和集成测试。
+## 常用命令
+
+| 想做什么 | 命令 |
+| --- | --- |
+| 看下周课表、近期教学调整公告 | `xjtu schedule week --next`、`xjtu schedule changes` |
+| 查考试、成绩、考勤 | `xjtu exams list`、`xjtu grades list`、`xjtu attendance records` |
+| 看未交作业 | `xjtu lms assignments list --pending` |
+| 到学校页面交作业 | `xjtu lms assignments submit 作业编号 --open` |
+| 保存一门课的课件、作业附件和可下载回放 | `xjtu lms archive --course-id 课程编号 --output local-exports/课程.zip` |
+| 找空闲教室 | `xjtu classrooms search --campus 兴庆校区 --section 3` |
+| 预约图书馆座位 | `xjtu library reserve --area 区域码 --seat 座位号 --confirm` |
+| 去订体育场馆 | `xjtu venues list`，再运行 `xjtu venues book --venue-id 场馆编号 --open` |
+| 办理本科评教 | `xjtu evaluations list`，用 `evaluations preview` 核对评分和评语，再用 `evaluations submit` 提交 |
+| 查余额、给校园卡充值 | `xjtu card balance`、`xjtu card recharge --open`。付款由本人在移动交通大学完成 |
+| 订阅学校或学院通知 | `xjtu notices subscribe --keyword 考试`，再运行 `xjtu notices watch` 接收新增通知 |
+
+每级命令均可加 `--help` 查看参数。加 `--json` 可获得机器可读结果。课程编号来自 `xjtu lms courses`。找图书馆座位时，依次用 `library floors`、`library areas --floor 楼层码`、`library seats --area 区域码 --available`。多账号、体测、回放下载及其他用法见[中文命令参考](skills/xjtu-campus/references/commands.md)。
+
+## 让 Agent 帮你安排复习
+
+把整个 [xjtu-campus](skills/xjtu-campus) 目录复制到 Agent 的技能目录，然后重新打开会话。
+
+| Agent | 技能位置 |
+| --- | --- |
+| Codex | 项目下的 `.agents/skills/xjtu-campus/` |
+| Claude Code | 项目下的 `.claude/skills/xjtu-campus/` |
+| Kimi Code | 在项目目录运行 `kimi --skills-dir ./skills` |
+| OpenClaw | 工作区下的 `skills/xjtu-campus/` |
+
+向 Agent 输入：“帮我制定下周复习计划，结合课表、考试和未完成作业，合理安排每天的复习时间。”
+
+没有校园账号也可以在源码目录运行 `python demo/run.py`，观看使用虚构数据的七天复习计划。已登录 Codex CLI 时，运行 `python demo/run.py --agent` 可观看 Agent 自行选择和组合命令。
+
+## 开发与验证
+
+`Repository sanity` 使用 Python 3.11 构建并安装 CLI，检查仓库结构和本地文件是否被误跟踪，然后运行现有的离线测试。`PR checklist` 检查作者确认单。本地命令与提交要求见[贡献指南](CONTRIBUTING.md)。
+
+本项目采用 GPLv3。上游版本、署名和修改说明见 [THIRD_PARTY.md](THIRD_PARTY.md) 与 [LICENSE](LICENSE)。

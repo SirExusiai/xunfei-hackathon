@@ -1,4 +1,4 @@
-name: Basic CI
+name: Continuous integration
 
 on:
   push:
@@ -14,6 +14,7 @@ jobs:
   repository-sanity:
     name: Repository sanity
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -29,6 +30,9 @@ jobs:
           required_files = (
               "README.md",
               "CONTRIBUTING.md",
+            "pyproject.toml",
+            "xjtu_agent/__main__.py",
+            "tests/test_cli.py",
               ".gitignore",
               ".github/CODEOWNERS",
               ".github/pull_request_template.md",
@@ -59,3 +63,25 @@ jobs:
               raise SystemExit("PR 模板的作者确认项必须使用未勾选的 Markdown 复选框。")
           print("仓库文件结构与 PR 模板检查通过。")
           PY
+      - name: Check that local files are not tracked
+        shell: bash
+        run: |
+          tracked_ignored="$(git ls-files --cached --ignored --exclude-standard)"
+          if [[ -n "$tracked_ignored" ]]; then
+            echo "有已跟踪文件命中忽略规则。请在本地运行 git ls-files -ci --exclude-standard 排查。" >&2
+            exit 1
+          fi
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Build and install the CLI with replay dependencies
+        run: python -m pip install ".[live]"
+      - name: Verify the installed CLI
+        working-directory: ${{ runner.temp }}
+        run: xjtu --version
+      - name: Run CLI tests and offline replays
+        env:
+          PYTHONUTF8: '1'
+          XJTU_STATE_DIR: ${{ runner.temp }}/xjtu-agent-ci
+        run: python -m unittest discover -s tests -v

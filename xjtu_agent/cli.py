@@ -1,0 +1,397 @@
+"""统一命令入口，所有查询的 stdout 由此模块写出。"""
+import argparse
+from contextlib import redirect_stdout
+from datetime import timedelta
+import io
+import json
+import os
+import re
+from dataclasses import asdict
+import sqlite3
+import sys
+
+from . import __version__, store, action_cli
+from .core import CampusError, clock, invalid, parse_date, unavailable
+from .mock import MockCampus
+from .exports import export_rooms
+from .upstream.library.floors import CAMPUS_FLOORS
+from .upstream.score_statistics import calculate_score_statistics
+
+
+class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, add_help=False, allow_abbrev=False, **kwargs)
+        self._optionals.title = "选项"
+        self._positionals.title = "命令"
+        self.add_argument("-h", "--help", action="help", help="显示本级命令帮助")
+
+    def format_help(self):
+        return super().format_help().replace("usage: ", "用法：", 1)
+
+    def error(self, message):
+        raise invalid(f"参数缺失、取值无效或命令无法识别。请运行 {self.prog} --help。")
+
+
+def build_parser():
+    root = Parser(prog="xjtu", description="XJTU Agent CLI · 西安交通大学校园服务",
+                  epilog="--json 和 --mock 可放在任一级命令前后。")
+    root.add_argument("--version", action="version", version=f"XJTU Agent CLI {__version__}", help="显示版本")
+    root.add_argument("--json", action="store_true", help="输出一个 UTF-8 JSON 对象")
+    root.add_argument("--mock", action="store_true", help="使用离线示例数据")
+
+    root.add_argument("--profile", metavar="别名", help="只使用指定的本地账号，位于一级命令前")
+
+    def pagination(node):
+        node.add_argument("--page", type=int, default=1, metavar="页码", help="从第 1 页开始")
+        node.add_argument("--page-size", type=int, default=20, metavar="条数", help="每页 1–100 条，默认 20")
+
+    def date_range(node):
+        node.add_argument("--from", dest="since", metavar="开始日期", help="YYYY-MM-DD，默认截至日往前 6 天")
+        node.add_argument("--to", dest="until", metavar="截至日期", help="YYYY-MM-DD，默认今天")
+
+    def academic_term(node):
+        node.add_argument("--term", metavar="学期码", help="指定学期，如 2026-2027-1")
+
+    def commands(parent, title):
+        return parent.add_subparsers(title=title, required=True, metavar="子命令")
+
+    def sub(group, name, desc, operation=None):
+        node = group.add_parser(name, description=desc, help=desc)
+        if operation:
+            node.set_defaults(operation=operation)
+        return node
+
+    top = commands(root, "校园服务")
+    sub(top, "status", "查看 CLI 模式、版本和本地会话", "status")
+    auth = commands(sub(top, "auth", "管理校园身份认证"), "认证命令")
+    login = sub(auth, "login", "交互登录并保存会话", "login")
+    login.add_argument("--role", choices=["undergrad", "graduate"], help="本科生 undergrad 或研究生 graduate；已有别名沿用原身份，新别名默认本科")
+    method = login.add_mutually_exclusive_group()
+    method.add_argument("--captcha", action="store_true", help="首次提交即显示图形验证码")
+    login.add_argument("--network", choices=["direct", "webvpn"], help="直连或校园 WebVPN；已有别名沿用原模式，新别名默认直连")
+    method.add_argument("--qr", action="store_true", help="使用移动交通大学扫码登录教务、考勤或思源学堂")
+    status = sub(auth, "status", "查看本地会话，可选联网核验", "auth_status")
+    status.add_argument("--check", action="store_true", help="向所选站点核验当前会话")
+    for node in (login, status):
+        node.add_argument("--service", choices=["academic", "attendance", "lms", "library", "card", "fitness", "qms", "venue"], default="academic",
+                          help="验证站点：教务、考勤、思源学堂、图书馆、校园卡、体测、本科评教或场馆")
+    logout = sub(auth, "logout", "清除指定或当前账号的本地会话", "logout")
+    for node in (login, status, logout):
+        node.add_argument("--profile", default=argparse.SUPPRESS, metavar="别名", help="本地账号别名；首次登录默认为 default")
+    sub(auth, "accounts", "列出账号别名、身份及当前选择", "accounts")
+    select = sub(auth, "use", "切换后续命令使用的账号", "use")
+    select.add_argument("name", metavar="别名", help="已登录的账号别名")
+
+    schedule = commands(sub(top, "schedule", "查询当前学期课表"), "课表命令")
+    for name, label in [("today", "今天"), ("tomorrow", "明天"), ("week", "整周")]:
+        node = sub(schedule, name, f"查询{label}课表", "schedule")
+        node.set_defaults(period=name)
+        node.add_argument("--changes-file", metavar="JSON文件", help="叠加本人核实的临时调停课")
+        node.add_argument("--source", choices=["attendance", "jwxt"], default="attendance",
+                          help="选择考勤系统（默认）或本科教务 jwxt")
+        if name == "week":
+            dates = node.add_mutually_exclusive_group()
+            dates.add_argument("--next", action="store_true", help="查询下一个自然周")
+            dates.add_argument("--date", metavar="日期", help="查询指定日期所在周，格式 YYYY-MM-DD")
+    sub(schedule, "terms", "列出考勤系统可查询的学期码和起止日期", "terms")
+    term = sub(schedule, "term", "按站点学期起止日期查询整学期课表", "schedule")
+    term.set_defaults(period="term", source="attendance")
+    academic_term(term)
+    term.add_argument("--changes-file", metavar="JSON文件", help="叠加本人核实的临时调停课")
+    for name, label in [("exams", "当前学期考试安排"), ("grades", "已发布成绩"), ("attendance", "考勤刷卡流水")]:
+        group = commands(sub(top, name, "查询" + label), "查询命令")
+        node = sub(group, "list", "列出" + label, name)
+        if name == "attendance":
+            pagination(node)
+            records = sub(group, "records", "按时间查询逐节考勤结果", "records")
+            pagination(records)
+            date_range(records)
+        else:
+            academic_term(node)
+        if name == "grades":
+            summary = sub(group, "summary", "按学分计算加权均分、绩点和计入门数", "grade_summary")
+            academic_term(summary)
+            summary.add_argument("--course", action="append", metavar="课程全名", help="仅统计所选课程，可重复传入")
+    rooms = commands(sub(top, "classrooms", "查询空闲教室"), "教室命令")
+    node = sub(rooms, "search", "按校区、楼栋、日期及连续节次搜索", "classrooms")
+    node.add_argument("--campus", required=True, metavar="校区", help="完整校区名称，如兴庆校区")
+    node.add_argument("--building", metavar="楼栋", help="楼栋全名，如主楼A；省略则查询该校区")
+    node.add_argument("--date", metavar="日期", help="YYYY-MM-DD，默认今天")
+    node.add_argument("--section", required=True, type=int, metavar="节次", help="开始节次，1–11")
+    node.add_argument("--end-section", type=int, metavar="节次", help="结束节次，默认等于开始节次")
+    node.add_argument("--source", choices=["jwxt", "public"], default="jwxt", help="本科教务实时查询或上游公开快照（免登录）")
+    node.add_argument("--export-svg", metavar="新文件", help="将过滤后的教室列表保存为 SVG")
+    lms = commands(sub(top, "lms", "查询思源学堂"), "思源学堂命令")
+    sub(lms, "courses", "列出我的课程及课程 ID", "courses")
+    tasks = commands(sub(lms, "assignments", "查询课程作业"), "作业命令")
+    node = sub(tasks, "list", "列出已发布作业、截止时间及提交状态", "assignments")
+    node.add_argument("--course-id", type=int, metavar="课程ID", help="仅查询指定课程")
+    node.add_argument("--pending", action="store_true", help="只返回已确认未提交的作业")
+    show = sub(tasks, "show", "查询已发布作业的状态与附件", "assignment")
+    show.add_argument("assignment_id", type=int, metavar="作业ID")
+    files = commands(sub(lms, "attachments", "读取作业附件"), "附件命令")
+    download = sub(files, "download", "下载作业中明确允许下载的附件", "attachment")
+    download.add_argument("--assignment-id", required=True, type=int, metavar="作业ID", help="作业编号")
+    download.add_argument("--upload-id", required=True, type=int, metavar="附件ID", help="该作业列出的可下载附件编号")
+    download.add_argument("--output", required=True, metavar="新文件", help="本地新文件路径")
+    replays = commands(sub(lms, "replays", "查看课程回放目录"), "回放命令")
+    sub(replays, "list", "列出已发布的回放活动", "replays").add_argument(
+        "--course-id", type=int, required=True, metavar="课程ID", help="思源学堂课程编号")
+    for action, label, op in [("tracks", "查看回放的音视频轨道", "tracks"), ("download", "保存选中的可下载轨道", "recording")]:
+        node = sub(replays, action, label, op)
+        node.add_argument("--lesson-id", required=True, type=int, metavar="回放ID", help="使用回放目录中的活动编号")
+        if action == "download":
+            node.add_argument("--track-id", required=True, type=int, metavar="轨道ID", help="使用 tracks 列出的轨道编号")
+            node.add_argument("--output", required=True, metavar="新文件", help="本地新文件路径")
+    calendar = commands(sub(top, "calendar", "读取教务处公开校历"), "校历命令")
+    sub(calendar, "list", "列出已发布的学年校历图片", "calendar")
+    library = commands(sub(top, "library", "查询图书馆座位"), "图书馆命令")
+    sub(library, "floors", "查看校区和楼层代码", "floors")
+    sub(library, "areas", "列出楼层的区域码和名称", "areas").add_argument(
+        "--floor", required=True, metavar="楼层码", help="使用 floors 返回的楼层码")
+    seats = sub(library, "seats", "列出指定区域座位状态", "seats")
+    seats.add_argument("--area", required=True, metavar="区域码", help="使用 areas 返回的区域码")
+    seats.add_argument("--available", action="store_true", help="只看可用座位")
+    sub(library, "booking", "查看本人当前座位预约", "booking")
+    fitness = commands(sub(top, "fitness", "查询个人体测成绩"), "体测命令")
+    sub(fitness, "years", "列出可查体测学年", "years")
+    sub(fitness, "scores", "查看该学年总评与分项成绩", "fitness_scores").add_argument(
+        "--year", required=True, metavar="学年", help="使用 years 返回的四位学年编号")
+    card = commands(sub(top, "card", "查询本人校园卡"), "校园卡命令")
+    sub(card, "balance", "查看余额和卡状态，金额单位为分", "balance")
+    tx = sub(card, "transactions", "分页查询指定日期内的流水，金额单位为分", "transactions")
+    pagination(tx)
+    date_range(tx)
+    action_cli.register(sub, commands, top, schedule, library, card, lms, tasks)
+    return root
+
+
+def prepare(args, today):
+    op = args.operation
+    action_cli.validate(args, today)
+    for name in (args.profile, getattr(args, "name", None)):
+        if name is not None and not re.fullmatch(r"[\w-]{1,48}", name):
+            raise invalid("别名限 1–48 个字、字母、数字、下划线或连字符。")
+    if getattr(args, "term", None) and not re.fullmatch(r"[0-9]{4}-[0-9]{4}-[1-3]", args.term):
+        raise invalid("学期码示例为 2026-2027-1。")
+    if op in {"records", "transactions"}:
+        args.end = parse_date(args.until) if args.until else today
+        args.start = parse_date(args.since) if args.since else args.end - timedelta(days=6)
+        if args.start > args.end:
+            raise invalid("开始日期不能晚于截至日期。")
+    if op == "fitness_scores" and not re.fullmatch("[0-9]{4}", args.year):
+        raise invalid("请使用四位学年编号。")
+    if op == "areas" and args.floor not in {f for floors in CAMPUS_FLOORS.values() for f in floors}:
+        raise invalid("楼层码无效，请运行 library floors。")
+    if op == "login" and args.qr and args.service in {"card", "fitness", "library", "venue"}:
+        raise unavailable("该站点未提供已核实的扫码登录，请使用密码登录或已有 CAS 会话。")
+    if op == "schedule":
+        if args.period == "week":
+            anchor = parse_date(args.date) if args.date else today
+            args.start = anchor - timedelta(days=anchor.weekday()) + timedelta(weeks=int(args.next))
+            args.end = args.start + timedelta(days=6)
+        else:
+            args.start = args.end = today + timedelta(days=int(args.period == "tomorrow"))
+    if op == "classrooms":
+        args.date = parse_date(args.date) if args.date else today
+        if args.end_section is None:
+            args.end_section = args.section
+        if not 1 <= args.section <= args.end_section <= 11:
+            raise invalid("请使用 1 至 11 的节次，结束节次应大于或等于开始节次。")
+    if op in {"attendance", "records", "transactions"} and (args.page < 1 or not 1 <= args.page_size <= 100):
+        raise invalid("页码应为正整数，每页可查 1 至 100 条。")
+    for field in ("course_id", "assignment_id", "upload_id", "lesson_id", "track_id", "venue_id"):
+        value = getattr(args, field, None)
+        if value is not None and value < 1:
+            raise invalid("课程、作业和附件编号应为正整数。")
+
+
+def dispatch(args, mock, today):
+    op = args.operation
+    prepare(args, today)
+    if op in action_cli.NEWS:
+        from . import notices
+        return notices.run(args, mock, today)
+    if op == "recharge" and (mock or not args.wait):
+        result = action_cli.recharge()
+        if mock and args.wait:
+            result.update(status="matching_transaction_found", transaction=MockCampus(today, args.profile).recharge(args.cents),
+                instruction="演示模式返回虚构的匹配流水。")
+        return action_cli.portal(result, args, mock)
+    if op == "accounts":
+        return [dict(profile="demo", role="undergrad", active=True)] if mock else store.accounts()
+    if op == "floors":
+        return [dict(campus=c, floor=f) for c, floors in CAMPUS_FLOORS.items() for f in floors]
+    if op in {"status", "auth_status"}:
+        accounts = [] if mock else store.accounts()
+        record = next((a for a in accounts if (a["profile"] == args.profile if args.profile else a["active"])), None)
+        data = dict(session="demo" if mock else "saved" if record else "absent",
+                    role="undergrad" if mock else record["role"] if record else None, verified=False,
+                    profile="demo" if mock else record["profile"] if record else args.profile)
+        if op == "status":
+            data.update(version=__version__, mode="mock" if mock else "live", today=today.isoformat())
+        if op == "status" or not args.check or mock:
+            return data
+        if record is None:
+            raise CampusError("AUTH_REQUIRED", "所选账号没有本地登录会话。", 3)
+        args.profile = record["profile"]
+        op = "check"
+    if mock:
+        if op in {"login", "logout", "use"}:
+            raise unavailable("演示身份已就绪，认证管理命令仅用于真实模式。")
+        campus = MockCampus(today, args.profile)
+        if op in action_cli.SERVICES:
+            from . import demo_actions
+            result = demo_actions.run(campus, args)
+        else:
+            result = getattr(campus, "grades" if op == "grade_summary" else op)(args)
+    elif op == "use":
+        return store.use(args.name)
+    elif op == "logout":
+        store.logout(args.profile)
+        return dict(session="absent", role=None, verified=False)
+    else:
+        public = op == "calendar" or (op == "classrooms" and args.source == "public")
+        if op == "login":
+            if args.profile is None:
+                args.profile = next((a["profile"] for a in store.accounts() if a["active"]), "default")
+            existing = store.read(profile=args.profile) if args.role is None or args.network is None else None
+            args.role = args.role or (existing[1] if existing else "undergrad")
+            args.network = args.network or (existing[2].get("network", "direct") if existing else "direct")
+        saved = None if op == "login" or public else store.read(profile=args.profile)
+        if op != "login" and not public and not saved:
+            raise CampusError("AUTH_REQUIRED", "请先在个人终端运行 xjtu auth login。", 3)
+        from .live import run
+        result = run("grades" if op == "grade_summary" else op, args, saved)
+        if op == "check":
+            result["profile"] = args.profile
+    if op in {"venue_book", "venue_pay", "homework_submit", "library_manage"}:
+        return result if getattr(args, "wait", None) else action_cli.portal(result, args, mock)
+    if op == "schedule" and args.changes_file:
+        from .adjustments import apply
+        result = apply(result, args.changes_file, args.start, args.end)
+    if op == "grade_summary":
+        if args.course:
+            names = set(args.course)
+            if names.difference(r["course"] for r in result):
+                raise invalid("所选课程中有名称未出现在本次成绩列表。")
+            result = [r for r in result if r["course"] in names]
+        summary = calculate_score_statistics(dict(coursePoint=r["credits"], score=r["score"], gpa=r["gpa"]) for r in result)
+        return asdict(summary) if summary else dict(total_credit=0.0, weighted_gpa=None, weighted_average=None,
+                                                    incomplete_count=len(result), course_count=0)
+    if op == "classrooms" and args.export_svg:
+        args.exported = export_rooms(result, args)
+    if op == "assignments":
+        if args.pending:
+            result = [row for row in result if row["status"] == "pending"]
+        result.sort(key=lambda row: (row["due_at"] is None, row["due_at"] or "", row["id"]))
+    return result
+
+
+LABELS = dict(course="课程", date="日期", location="地点", start_section="起始节次", end_section="结束节次",
+              start="开始", end="结束", due_at="截止", status="状态", title="作业", id="编号", course_id="课程编号",
+              room="教室", campus="校区", building="楼栋", capacity="座位", credits="学分", score="成绩", gpa="绩点",
+              time="时间", session="会话", role="身份", verified="在线核验", version="版本", mode="模式",
+              today="今天", service="站点", active="当前账号", profile="别名", network="网络",
+              term="学期", week="教学周", teacher="教师", area="区域", floor="楼层", name="名称",
+              seat_id="座位号", available="可用", year_num="学年码", year="学年", checked="默认",
+              total_score="总分", total_grade="总评", items="分项", balance_cents="余额（分）",
+              pending_amount_cents="未结算（分）", frozen="冻结", lost="挂失", expire_date="有效期",
+              card_type="卡种", records="流水", total="总记录数", attachments="附件", bytes="字节",
+              path="文件", total_credit="学分合计", weighted_average="加权均分", weighted_gpa="加权绩点",
+              incomplete_count="数据不全门数", course_count="计入学分门数", media_type="媒体类型",
+              allow_download="可下载", size="字节", label="轨道", url="链接", instruction="办理步骤", comment="评语",
+              answers="拟答内容", deadline="截止日期", percent="评分比例", price="金额（元）", venue="场馆",
+              venue_id="场馆编号", area_id="场地区域编号", stock_id="时段编号", details="明细", created_at="创建时间",
+              transaction="新流水", order="订单", keyword="关键词", source="来源", webhook_env="推送地址变量",
+              files="文件数", courses="课程数", checks="检查轮数", delivered="已投递", removed="已移除")
+VALUES = dict(demo="演示", saved="已保存", absent="无", undergrad="本科生", graduate="研究生", mock="演示",
+              requires_user_action="待本人办理", matching_transaction_found="已查到匹配的新流水", order_found="已查到新订单",
+              order_updated="学校已更新订单状态", cancelled="已取消", draft="待填", preview="预览", live="真实", pending="未提交", submitted="已提交", unknown="未知", valid="有效", invalid="未匹配",
+              normal="正常", late="迟到", absence="缺勤", leave="请假", not_required="免考勤",
+              direct="直连", webvpn="校园 WebVPN", east="兴庆", west="雁塔", inno="创新港")
+
+
+def human(data):
+    if data is None:
+        return "没有符合条件的记录。"
+    if isinstance(data, str):
+        return data.rstrip()
+    rows = data if isinstance(data, list) else [data]
+    def display(key, value, row):
+        if key == "status" and "teacher" in row and value == "pending":
+            return "待考勤"
+        if isinstance(value, bool):
+            return "是" if value else "否"
+        if value is None:
+            return "—"
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False)
+        return VALUES.get(str(value), str(value))
+    return "\n".join("  ".join(f"{LABELS.get(k, k)} {display(k, v, row)}" for k, v in row.items()) for row in rows) or "没有符合条件的记录。"
+
+
+def main(argv=None):
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    structured = "--json" in tokens
+    mock = "--mock" in tokens or os.environ.get("XJTU_MOCK") == "1"
+    tokens = [token for token in tokens if token not in {"--json", "--mock"}]
+    code = 0
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
+    args = None
+    try:
+        captured = io.StringIO()
+        try:
+            with redirect_stdout(captured):
+                args = build_parser().parse_args(tokens)
+        except SystemExit as finish:
+            if finish.code != 0:
+                raise
+            data = captured.getvalue().rstrip()
+        else:
+            today = clock().date()
+            if mock and os.environ.get("XJTU_MOCK_DATE"):
+                today = parse_date(os.environ["XJTU_MOCK_DATE"])
+            data = dispatch(args, mock, today)
+        reply = dict(ok=True, data=data, meta=dict(source="mock" if mock else "xjtutoolbox", fetched_at=clock().isoformat()))
+        if args is not None and args.operation == "schedule":
+            if args.changes_file:
+                reply["meta"]["user_adjustments"] = True
+            reply["meta"].update(start_date=args.start.isoformat(), end_date=args.end.isoformat())
+        if args is not None and args.operation == "classrooms":
+            reply["meta"]["provider"] = args.source
+            if hasattr(args, "exported"):
+                reply["meta"]["export"] = args.exported
+        if structured:
+            try:
+                rendered = json.dumps(reply, ensure_ascii=False, allow_nan=False)
+            except (ValueError, TypeError):
+                raise CampusError("UPSTREAM_FORMAT", "校园站点返回了无法表示为 JSON 的数据。", 4) from None
+    except Exception as exc:
+        if isinstance(exc, CampusError):
+            err = exc
+        elif isinstance(exc, ImportError):
+            err = CampusError("DEPENDENCY_MISSING", "真实模式需要安装依赖：python -m pip install \".[live]\"", 6)
+        elif isinstance(exc, (OSError, sqlite3.Error)):
+            err = CampusError("STATE_ERROR", "无法访问本地会话或交互文件。", 6)
+        elif isinstance(exc, EOFError):
+            err = CampusError("CANCELLED", "输入已结束。", 130)
+        elif isinstance(exc, OverflowError):
+            err = invalid("日期超出支持范围。")
+        else:
+            err = CampusError("INTERNAL_ERROR", "命令执行失败，已省略可能含有隐私的底层错误详情。", 1)
+        code = err.exit_code
+        reply = dict(ok=False, error=dict(code=err.code, message=str(err)))
+    except KeyboardInterrupt:
+        code = 130
+        reply = dict(ok=False, error=dict(code="CANCELLED", message="操作已取消。"))
+    if structured:
+        print(json.dumps(reply, ensure_ascii=False) if code else rendered)
+    elif code:
+        print(reply["error"]["message"], file=sys.stderr)
+    else:
+        print(human(reply["data"]))
+    return code

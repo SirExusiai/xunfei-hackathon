@@ -1,0 +1,248 @@
+"""本科事务的 CLI 合同、状态复查及公开通知。所有写入使用隔离数据。"""
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+from zipfile import ZipFile
+
+from test_extensions import ExtensionCase
+from test_live import LIVE, reply
+from xjtu_agent import notices, store
+from xjtu_agent.core import CampusError
+
+if LIVE:
+    import requests
+    from xjtu_agent import auth
+    from xjtu_agent.upstream.card.campus_card import CampusCard
+
+
+class DemoActions(ExtensionCase):
+    def demo(self, cmd, *extra, code=0):
+        return self.invoke(["--mock", *cmd.split(), *extra], code)
+
+    def test_seats_and_campus_persist_by_profile(self):
+        self.assertEqual(self.demo("library reserve --area demo-east --seat A01", code=2)["error"]["code"], "CONFIRMATION_REQUIRED")
+        self.demo("library reserve --area demo-east --seat A01 --swap --confirm")
+        self.assertEqual(self.demo("library booking")["data"]["seat_id"], "A01")
+        self.assertEqual(self.demo("--profile B library booking")["data"]["seat_id"], "A02")
+        self.assertFalse(self.demo("library layout --area demo-east")["data"][0]["available"])
+        self.demo("library cancel --seat A01 --confirm")
+        self.assertIsNone(self.demo("library booking")["data"])
+        self.demo("library set-campus west --confirm")
+        self.assertEqual(self.demo("library campus")["data"]["campus"], "west")
+
+    def test_questionnaire_preview_and_submit(self):
+        args = ["demo-1", "--percent", "82", "--comment", "希望增加课堂练习"]
+        preview = self.demo("evaluations preview", *args)["data"]
+        self.assertEqual(self.demo("evaluations list")["data"][0]["status"], "draft")
+        self.assertEqual(self.demo("evaluations submit", *args, "--confirm")["data"]["answers"], preview["answers"])
+        self.assertEqual(self.demo("evaluations list")["data"][0]["status"], "submitted")
+        self.demo("evaluations submit", *args, "--confirm", code=2)
+
+    def test_homework_file_status_across_calls(self):
+        source = self.root / "report.txt"
+        source.write_text("演示", encoding="utf-8")
+        self.assertEqual(self.demo("lms assignments submit 201")["data"]["status"], "requires_user_action")
+        args = ["--file", str(source)]
+        self.demo("lms assignments submit 201", *args, code=2)
+        self.demo("lms assignments submit 201", *args, "--confirm")
+        self.assertEqual(self.demo("lms assignments show 201")["data"]["status"], "submitted")
+        self.assertNotIn(201, [r["id"] for r in self.demo("lms assignments list --pending")["data"]])
+        self.demo("lms assignments submit 201", *args, "--confirm", code=2)
+
+    def test_archive_contents_and_no_partial_output(self):
+        out = self.root / "course.zip"
+        args = ["--output", str(out)]
+        self.assertEqual(self.demo("lms archive --all", *args)["data"]["courses"], 3)
+        with ZipFile(out) as archive:
+            records = json.loads(archive.read("manifest.json"))
+            self.assertIsNone(archive.testzip())
+            files = [f for course in records for a in course["activities"] for f in a["files"]]
+            self.assertEqual(len(files), 2)
+            for f in files:
+                self.assertEqual(len(archive.read(f["path"])), f["bytes"])
+        self.demo("lms archive --all", *args, code=6)
+        with patch("xjtu_agent.mock.MockCampus.recording", side_effect=OSError()):
+            self.demo("lms archive --all", "--output", str(self.root / "interrupted.zip"), code=6)
+        self.assertEqual(list(self.root.iterdir()), [out])
+
+    def test_schedule_adjustments(self):
+        original = self.demo("schedule week --next")["data"][0]
+        path = self.root / "adjust.json"
+        changes = [dict(action="cancel", **original), dict(action="add", **{**original, "date": "2026-12-19"})]
+        path.write_text(json.dumps(changes), encoding="utf-8")
+        result = self.demo("schedule week --next", "--changes-file", str(path))
+        self.assertTrue(result["meta"]["user_adjustments"])
+        self.assertNotIn(original, result["data"])
+        self.assertEqual(result["data"][-1]["date"], "2026-12-19")
+        changes[0]["course"] = "不存在"
+        path.write_text(json.dumps(changes), encoding="utf-8")
+        self.demo("schedule week --next", "--changes-file", str(path), code=2)
+        self.assertEqual(self.demo("schedule week --next")["data"][0], original)
+
+    def test_notification_catalog_and_poll(self):
+        rows = self.demo("notices sources --keyword 数学")["data"]
+        self.assertIn("math/bkspy", [r["id"] for r in rows])
+        source = "math/bkspy"
+        self.demo("notices list --source bogus", code=2)
+        rule = self.demo("notices subscribe --keyword 调课 --source", source)["data"]
+        self.assertEqual(rule, self.demo("notices subscribe --keyword 调课 --source", source)["data"])
+        self.assertEqual(self.demo("notices poll")["data"][0]["source"], source)
+        self.assertEqual(self.demo("notices watch --count 1")["data"], dict(checks=1, delivered=0))
+        self.demo("notices unsubscribe", str(rule[0]["id"]))
+        self.assertEqual(self.demo("notices subscriptions")["data"], [])
+
+    def test_booking_payment_handoff(self):
+        for cmd in ("card recharge", "venues book --venue-id 1", "library manage"):
+            with patch("webbrowser.open", side_effect=AssertionError):
+                self.assertEqual(self.demo(cmd, "--open")["data"]["status"], "requires_user_action")
+        self.demo("card recharge --wait 10", code=2)
+        self.demo("card recharge --wait 10 --amount -1.00", code=2)
+        self.assertEqual(self.demo("card recharge --wait 10 --amount 25.25")["data"]["transaction"]["amount_cents"], 2525)
+        self.assertEqual(self.demo("card balance")["data"]["balance_cents"], 7025)
+        self.assertEqual(self.demo("card transactions")["data"]["records"][0]["amount_cents"], 2525)
+        booking = self.demo("venues book --venue-id 1 --wait 10")["data"]
+        self.assertEqual(booking["status"], "order_found")
+        self.assertIn(booking["order"]["id"], [r["id"] for r in self.demo("venues orders")["data"]])
+        self.assertEqual(self.demo("venues pay demo-pending --wait 10")["data"]["status"], "order_updated")
+        self.demo("venues cancel demo-order --confirm")
+        self.assertEqual(self.demo("venues orders")["data"][0]["status"], "预订取消")
+
+
+@unittest.skipUnless(LIVE, "需要真实适配器依赖")
+class LiveActions(ExtensionCase):
+    def login(self, site):
+        with auth.Session("undergrad", {"sites": [site], "ua": "fixture"}) as session:
+            store.save("undergrad", session.snapshot())
+
+    def transport(self, fn):
+        return self.enterContext(patch.object(requests.adapters.HTTPAdapter, "send", side_effect=fn))
+
+    def test_library_reserve_cancel_and_invalid_confirmation(self):
+        self.login("library")
+        seat = {"current": None, "bad_page": False}
+        def respond(req, **opts):
+            url = urlsplit(req.url)
+            if url.path == "/qseat":
+                return reply(req, {"seat": {"A01": 0}})
+            if url.path == "/seat/":
+                self.assertEqual(parse_qs(url.query), {"kid": ["A01"], "sp": ["east1"]})
+                seat["current"] = "A01"
+            if url.path == "/my/" and url.query:
+                self.assertEqual(parse_qs(url.query), {"cancel": ["1"], "ri": ["77"]})
+                seat["current"] = None
+            if seat["current"]:
+                return reply(req, """<div class="well"><hr>阅览区&nbsp;A01
+                    <a onclick="showConfirmModal('确认', 'cancel', '77')">取消</a></div>""")
+            return reply(req, "<div>维护</div>" if seat["bad_page"] else "<div>暂无预约</div>")
+        self.transport(respond)
+        self.assertEqual(self.invoke("library reserve --area east1 --seat A01 --confirm".split())["data"]["area"], "阅览区")
+        self.assertEqual(self.invoke("library cancel --seat A01 --confirm".split())["data"]["status"], "cancelled")
+        seat["bad_page"] = True
+        self.assertEqual(self.invoke("library booking".split(), 4)["error"]["code"], "UPSTREAM_FORMAT")
+
+    def test_campus_update_preserves_form_fields(self):
+        self.login("library")
+        selected = ["east"]
+        def respond(req, **opts):
+            self.assertEqual(urlsplit(req.url).path, "/modify")
+            if req.method == "POST":
+                data = parse_qs(req.body)
+                self.assertEqual([data[k][0] for k in ("csrf_token", "email", "tel")], ["fixture", "a", "b"])
+                selected[0] = data["rplace"][0]
+            return reply(req, f"""<select id="rplace"><option selected value="{selected[0]}">校区</option></select>
+            <input id="email" value="a"><input id="tel" value="b"><input name="csrf_token" value="fixture">""")
+        self.transport(respond)
+        self.assertEqual(self.invoke("library set-campus inno --confirm".split())["data"], {"campus": "inno"})
+
+    def test_qms_confirms_only_visible_completed_response(self):
+        self.login("qms")
+        saved = []
+        def respond(req, **opts):
+            url = urlsplit(req.url)
+            if url.path.endswith("/my/tasks"):
+                return reply(req, {"data": [{"id": 3, "plan": {"business_code": "student-evaluation"}}]})
+            if url.path.endswith("/grouped-courses"):
+                status = "ENABLED" if saved else "DRAFT"
+                q = {"id": "r", "status": status, "target": {"attributes": {"course": {"lecturers": [{"name": "张老师"}]}}}}
+                return reply(req, {"data": [dict(course_id=1, course_name="数学", surveys=[dict(response=q)])]
+                                    if parse_qs(url.query)["status"] == [status] else []})
+            if req.method == "PUT":
+                self.assertTrue(url.path.endswith("/more-survey/responses/r"))
+                saved.append(json.loads(req.body))
+                return reply(req, {})
+            self.assertTrue(url.path.endswith("/responses/r"))
+            return reply(req, {"data": {"response": {"id": "r", "status": "DRAFT"}, "labelSurvey": [{"survey": {
+                "id": "s", "questions": [dict(id="1", type="SCORING"), dict(id="2", type="SHORT_ANSWER")]}}]}})
+        self.transport(respond)
+        args = ["r", "--percent", "79", "--comment", "课堂建议"]
+        preview = self.invoke(["evaluations", "preview", *args])["data"]
+        self.assertEqual((preview["teacher"], saved), ("张老师", []))
+        self.invoke(["evaluations", "submit", *args, "--confirm"])
+        self.assertEqual(saved[0]["more_survey_answers"], preview["answers"])
+        self.assertEqual(saved[0]["status"], "ENABLED")
+        self.assertEqual(preview["answers"][0]["answers"][1]["answer"], "课堂建议")
+
+    def test_recharge_requires_new_matching_credit(self):
+        self.login("card")
+        old = SimpleNamespace(time="08:00", amount_cents=2000, balance_cents=15000, type_name="充值")
+        new = SimpleNamespace(time="08:20", amount_cents=2000, balance_cents=17000, type_name="充值")
+        args = "card recharge --amount 20 --wait 1".split()
+        with patch.object(CampusCard, "get_transactions", side_effect=[(1,[old]), (2,[new,old])]):
+            self.assertEqual(self.invoke(args)["data"]["transaction"]["time"], "08:20")
+        with patch.object(CampusCard, "get_transactions", return_value=(1,[old])), patch("xjtu_agent.service_actions.time.monotonic", side_effect=[0, 2]):
+            self.assertEqual(self.invoke(args, 4)["error"]["code"], "ACTION_UNVERIFIED")
+
+    def test_homework_form_success_requires_campus_record(self):
+        self.login("lms")
+        count = [0]
+        def respond(req, **opts):
+            self.assertEqual((req.method, urlsplit(req.url).path), ("GET", "/api/activities/201"))
+            return reply(req, dict(type="homework", id=201, title="实验报告", course_id=102,
+                                   published=True, submit_by_group=False, user_submit_count=count[0]))
+        self.transport(respond)
+        args = "lms assignments submit 201".split()
+        page = self.invoke(args)["data"]
+        self.assertIn("/course/102/learning-activity#/201", page["url"])
+        with patch("xjtu_agent.submission.submit_files") as form:
+            self.assertEqual(self.invoke([*args, "--file", "report.txt", "--confirm"], 4)["error"]["code"], "ACTION_UNVERIFIED")
+            form.assert_called_once()
+            form.side_effect = lambda *unused: count.__setitem__(0, 1)
+            self.assertEqual(self.invoke([*args, "--file", "report.txt", "--confirm"])["data"]["status"], "submitted")
+            self.invoke([*args, "--file", "report.txt", "--confirm"], 2)
+            self.assertEqual(form.call_count, 2)
+
+    def test_venue_write_is_scoped_and_verified(self):
+        self.login("venue")
+        status = [1]
+        def respond(req, **opts):
+            path = urlsplit(req.url).path
+            if path.endswith("productData.html"):
+                return reply(req, [{"id": 1, "name": "羽毛球馆"}])
+            if path.endswith("findOkArea.html"):
+                return reply(req, {"object": [dict(id=2, stockid=3, status=1, stock={"time_no":"09:00-10:00"})]})
+            if path.endswith("delorder.html"):
+                self.assertEqual(parse_qs(req.body)["orderid"], ["o"])
+                status[0] = 2
+                return reply(req, {"result": 1})
+            self.assertTrue(path.endswith("searchorder.html"))
+            return reply(req, [dict(orderid="o", status=status[0], price=10)])
+        self.transport(respond)
+        self.assertEqual(self.invoke("venues book --venue-id 1".split())["data"]["status"], "requires_user_action")
+        self.assertTrue(self.invoke("venues slots --venue-id 1".split())["data"][0]["available"])
+        self.invoke("venues cancel missing --confirm".split(), 2)
+        self.assertEqual(self.invoke("venues cancel o --confirm".split())["data"], dict(id="o", status="cancelled"))
+
+    def test_actual_notice_parser_and_webhook_failure_rolls_back(self):
+        page = """<div id="ny-main"><li><a href="/one">数学课程调整通知</a><span>2026-12-12</span></li></div>"""
+        self.transport(lambda req, **opts: reply(req, page))
+        self.assertEqual(self.invoke("notices list --source math/bkspy".split())["data"][0]["title"], "数学课程调整通知")
+        self.invoke("notices subscribe --keyword 数学 --webhook-env TEST_URL".split())
+        with patch.object(notices, "send_hook", side_effect=CampusError("DELIVERY_FAILED", "fixture", 4)):
+            self.assertEqual(self.invoke(["notices", "poll"], 4)["error"]["code"], "DELIVERY_FAILED")
+        with patch.object(notices, "send_hook") as send:
+            self.assertEqual(len(self.invoke(["notices","poll"])["data"]), 1)
+            self.assertEqual(self.invoke(["notices","poll"])["data"], [])
+            send.assert_called_once()
+
