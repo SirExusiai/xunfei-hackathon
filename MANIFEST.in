@@ -1,0 +1,4 @@
+include demo/run.py
+include demo/example.md
+include CONTRIBUTING.md
+recursive-include tests *.py
