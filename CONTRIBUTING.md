@@ -10,7 +10,7 @@
 1. 从 `main` 创建工作分支，例如 `feature/12-voice-input` 或 `fix/23-startup`。
 2. 围绕关联 Issue 提交改动，在本地验证功能并运行下方测试。
 3. 将工作分支推送到 GitHub，向 `main` 发起 PR。
-4. 在 `Closes #` 后填写 Issue 编号，描述改动，勾选全部作者确认项并保留确认单的起止标记。Reviewer 清单由审核人填写。
+4. 在 `Closes #` 后填写 Issue 编号，描述改动，勾选全部作者确认项并保留确认单的起止标记。
 
 ## 本地测试
 
