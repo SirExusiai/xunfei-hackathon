@@ -1,0 +1,27 @@
+name: 缺陷报告
+description: 报告可复现的错误或异常。
+labels: ["缺陷"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 写出使用环境、复现步骤、预期结果和实际结果。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 日志或截图
+      description: 粘贴相关日志或上传截图，提交前请移除敏感信息。
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 严重程度
+      options:
+        - 低（轻微影响）
+        - 中（部分功能受影响）
+        - 高（核心功能受影响）
+        - 严重（关键流程阻塞）
+    validations:
+      required: true

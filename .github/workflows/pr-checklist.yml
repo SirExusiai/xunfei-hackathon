@@ -1,0 +1,113 @@
+name: Pull request checklist
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: pr-checklist-${{ github.event.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-checklist:
+    name: PR checklist
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate author checklist
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+
+          START = "<!-- 必填确认单开始 -->"
+          END = "<!-- 必填确认单结束 -->"
+          REQUIRED_ITEMS = (
+              "已确认本次修改符合 Issue 的验收标准",
+              "已在本地启动并验证相关功能",
+              "已运行相关测试、静态检查或构建",
+              "没有无关修改、调试代码和临时文件",
+              "没有提交 Token、密钥、个人数据或真实环境配置",
+              "已同步接口、数据结构、环境变量等必要变更",
+              "必要的文档和 README 已同步更新",
+          )
+          CHECKBOX = re.compile(r"[-*+][ \t]+\[([ xX])\][ \t]+(\S.*)")
+
+          def load_pr_body():
+              event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+              number = event.get("number") if isinstance(event, dict) else None
+              if type(number) is not int or number < 1:
+                  ref = re.fullmatch(r"refs/pull/([1-9][0-9]*)/merge", os.environ.get("GITHUB_REF", ""))
+                  if ref is None:
+                      raise ValueError("无法从事件中识别 PR 编号。")
+                  number = int(ref[1])
+
+              # 读取当前描述，使编辑事件和重新运行都检查最新的确认单。
+              api = os.environ["GITHUB_API_URL"]
+              repository = os.environ["GITHUB_REPOSITORY"]
+              request = Request(
+                  f"{api}/repos/{repository}/pulls/{number}",
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urlopen(request, timeout=20) as response:
+                  pull_request = json.load(response)
+              if not isinstance(pull_request, dict):
+                  raise ValueError("GitHub 返回的 PR 数据格式无效。")
+              return pull_request.get("body")
+
+          def validate(body):
+              if not isinstance(body, str) or not body.strip():
+                  raise ValueError("PR 描述为空，请使用模板填写作者提交前确认单。")
+              lines = [line.strip() for line in body.splitlines()]
+              if lines.count(START) != 1 or lines.count(END) != 1:
+                  raise ValueError("作者提交前确认单需要且仅需要一对起止标记。")
+              start, end = lines.index(START), lines.index(END)
+              if start >= end:
+                  raise ValueError("作者提交前确认单的起止标记顺序有误。")
+
+              items = {}
+              for line in lines[start + 1 : end]:
+                  if not line:
+                      continue
+                  match = CHECKBOX.fullmatch(line)
+                  if not match:
+                      raise ValueError("确认单内请逐行使用 Markdown 复选框。")
+                  state, item = match.groups()
+                  if item in items:
+                      raise ValueError("确认单内有重复项目。")
+                  items[item] = state.lower() == "x"
+
+              missing = [str(index) for index, item in enumerate(REQUIRED_ITEMS, 1) if item not in items]
+              if missing:
+                  raise ValueError(f"作者确认单缺少模板中的第 {', '.join(missing)} 项。")
+              unchecked = sum(not checked for checked in items.values())
+              if unchecked:
+                  raise ValueError(f"作者确认单还有 {unchecked} 项未勾选。")
+
+          event_name = os.environ.get("GITHUB_EVENT_NAME")
+          if event_name == "push":
+              print("已为 main 初始化 PR checklist 检查。")
+              raise SystemExit(0)
+          if event_name != "pull_request":
+              raise SystemExit("工作流事件不受支持。")
+
+          try:
+              validate(load_pr_body())
+          except (KeyError, OSError, ValueError) as error:
+              raise SystemExit(f"PR 确认单检查失败：{error}") from None
+          print("作者提交前确认单已全部勾选。")
+          PY

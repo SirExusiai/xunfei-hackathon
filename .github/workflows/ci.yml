@@ -1,0 +1,61 @@
+name: Basic CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  repository-sanity:
+    name: Repository sanity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check repository files and PR template
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          required_files = (
+              "README.md",
+              "CONTRIBUTING.md",
+              ".gitignore",
+              ".github/CODEOWNERS",
+              ".github/pull_request_template.md",
+              ".github/ISSUE_TEMPLATE/feature.yml",
+              ".github/ISSUE_TEMPLATE/bug.yml",
+              ".github/ISSUE_TEMPLATE/config.yml",
+              ".github/workflows/pr-checklist.yml",
+              ".github/workflows/ci.yml",
+          )
+          missing = [name for name in required_files if not Path(name).is_file()]
+          if missing:
+              raise SystemExit("缺少必需文件：" + ", ".join(missing))
+
+          template = Path(".github/pull_request_template.md").read_text(encoding="utf-8")
+          lines = [line.strip() for line in template.splitlines()]
+          start = "<!-- 必填确认单开始 -->"
+          end = "<!-- 必填确认单结束 -->"
+          if lines.count(start) != 1 or lines.count(end) != 1:
+              raise SystemExit("PR 模板必须包含且仅包含一对确认单标记。")
+          first, last = lines.index(start), lines.index(end)
+          if first >= last:
+              raise SystemExit("PR 模板的确认单标记顺序有误。")
+
+          items = [line for line in lines[first + 1 : last] if line]
+          if len(set(items)) != 7 or len(items) != 7:
+              raise SystemExit("PR 模板必须包含七个不同的作者确认项。")
+          if any(not re.fullmatch(r"- \[ \] \S.*", item) for item in items):
+              raise SystemExit("PR 模板的作者确认项必须使用未勾选的 Markdown 复选框。")
+          print("仓库文件结构与 PR 模板检查通过。")
+          PY

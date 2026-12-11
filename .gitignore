@@ -1,0 +1,85 @@
+# Windows / macOS
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# IDE 和编辑器
+.idea/
+.vscode/
+.vs/
+*.code-workspace
+*.suo
+*.user
+*.swp
+*.swo
+*~
+
+# Python 和虚拟环境
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.venv/
+venv/
+env/
+.coverage
+.coverage.*
+htmlcov/
+
+# Node.js
+node_modules/
+.npm/
+.pnpm-store/
+.next/
+.nuxt/
+.turbo/
+coverage/
+*.tsbuildinfo
+
+# C/C++ 和 CMake
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+*.pdb
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+cmake-build-*/
+
+# 构建产物和日志
+build/
+dist/
+out/
+*.log
+logs/
+
+# 环境变量和本地配置
+.env
+.env.*
+!.env.example
+.envrc
+.secrets/
+config.local
+config.local.*
+settings.local
+settings.local.*
+*.local.json
+*.local.yaml
+*.local.yml
+*.local.toml
