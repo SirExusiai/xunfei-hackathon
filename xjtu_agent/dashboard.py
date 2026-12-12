@@ -8,7 +8,8 @@ import importlib.util
 import platform
 from types import SimpleNamespace
 
-from . import discovery, store
+from . import __version__, discovery, store
+from .session_state import HOSTS
 from .core import clock, CampusError, invalid, parse_date, CST
 from .exports import save_file
 from .upstream.library.floors import CAMPUS_FLOORS
@@ -266,6 +267,27 @@ def agenda(args, today, mock, call, attempt, errors):
     return result
 
 
+def site_status(record, network, mock):
+    """Read local metadata only. A saved ticket is not proof of current validity."""
+    rows = []
+    for net in ([network] if network else ["direct", "webvpn"]):
+        data = {}
+        if mock and net == "direct":
+            data = {"sites": list(HOSTS)}
+        elif not mock and net in record.get("networks", []):
+            saved = store.read(profile=record["profile"], network=net)
+            data = saved[2] if saved else {}
+        for site in HOSTS:
+            if net == "webvpn" and site in ("card", "fitness", "venue"):
+                continue
+            state = "blocked" if site in data.get("blocked", []) else (
+                "saved" if site in data.get("sites", []) else "absent"
+            )
+            rows.append(dict(service=site, network=net, session=state,
+                             checked=data.get("checked", {}).get(site), verified=None))
+    return rows
+
+
 def run(args, mock, today, dispatch):
     op = args.operation
     errors = []
@@ -296,7 +318,9 @@ def run(args, mock, today, dispatch):
 
         display = "mock" if mock else diagnose()
         status = call("auth_status", check=False)
+        status.pop("profile", None)
         return dict(
+            version=__version__,
             python=platform.python_version(),
             dependencies={
                 m: bool(importlib.util.find_spec(m))

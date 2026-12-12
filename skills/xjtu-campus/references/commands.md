@@ -14,7 +14,7 @@
 | `xjtu grades list` | 当前身份可查询的已出成绩，含 course/credits/score/gpa。score 为展示字符串 |
 | `xjtu attendance list --page 1 --page-size 20` | 一页刷卡流水，含 time/location/status，valid 表示匹配到课次，invalid 表示未匹配。页满可查下一页 |
 | `xjtu classrooms search --campus 兴庆校区 --building 主楼A --date 2026-12-14 --section 3 --end-section 4` | 查询当天整个连续节段空闲的教室，含 campus/building/room/capacity/date/start_section/end_section。省略楼栋可查整个校区 |
-| `xjtu lms courses` | 思源学堂课程 id/course |
+| `xjtu lms courses` | 思源学堂课程 id/course，term、start_date、end_date 缺失时为 null。lms clear-cache 仅清理当前别名的课程和作业缓存 |
 | `xjtu lms assignments list` | 已发布作业，含 id/course_id/course/title/due_at/status。可用 --course-id 指定课程。--pending 仅保留已确认未提交的作业 |
 | `xjtu auth accounts`、`xjtu auth use 本科 --network direct` | 每个别名列出默认网络 `network` 和已保存网络 `networks`。用 `auth use` 切换账号及默认网络 |
 | `xjtu --profile 本科 --network direct schedule today` | 本次查询只用指定网络。省略网络时优先使用默认网络，校外图书馆可改用同一别名已保存的 WebVPN，校园卡、体测和场馆仅使用直连 |
@@ -79,7 +79,7 @@
 | `xjtu card recharge --open --amount 20.00 --wait 180` | 进入校方充值说明，在移动交通大学完成支付。查找本人新出现、金额吻合的充值或圈存流水。在未核对时只返回 requires_user_action |
 | `xjtu lms assignments submit 201 --open` | 在已发布作业的学校页面办理；在自己的浏览器中使用同一账号。提交后用 `lms assignments show 201` 核对状态 |
 | `xjtu lms assignments submit 201 --file 实验报告.pdf --confirm` | 使用真实校园会话在浏览器中上传本人选定的文件并提交，支持重复传 --file。仅适用于明确未交作业。先安装 `python -m pip install ".[live,browser]"`，再运行 `python -m playwright install chromium` |
-| `xjtu lms archive --course-id 102 --output 课程.zip` | 归档指定课程。改用 --all 可一次归档本人全部课程。ZIP 包含 manifest.json、已发布资料、作业所附可下载文件及可下载回放；清单标记受限文件和仅有元数据的活动。目标须为新文件 |
+| `xjtu lms archive --course-id 102 --output 课程.zip` | 归档指定课程。改用 --all 可一次归档本人全部课程。ZIP 包含 manifest.json、已发布资料、作业所附可下载文件及可下载回放；清单标记受限文件和仅有元数据的活动。目标须为新文件。--dry-run 只读元数据，可省略 --output。--materials-only 仅资料，--skip-video 跳过回放和常见视频附件。--max-bytes 限制资源字节数，--resume 按文件恢复。检查清单中的 restricted、unknown_size、over_limit 和 skipped_video |
 
 若用户从任课教师或校方通知确认了个人课次的变更，可用 `schedule today/tomorrow/week/term --changes-file 调课.json`。文件使用 UTF-8。下面的示例将同一节课从周一移到周二；每种 action 也可单独使用。结果的 meta.user_adjustments 标明使用了本人提供的调整。
 
@@ -105,3 +105,9 @@
 - `jobs list --keyword 人工智能 --city 西安`、`jobs fairs --next 7 --campus 兴庆校区`、`lectures list --next 14` 支持 --page。城市及部分筛选作用于该页。讲座详情用 `lectures show 编号`。`services search 邮箱` 返回校方办事指南。公开招聘与讲座链接可能指向校外网站，请核实后自行打开。
 - `notices subscribe --source lectures --keyword 机器人` 支持 jobs、fairs、lectures、hq/tzgg、nic/weekly。轮询检查 meta.failed_sources。部分来源失败时其他订阅仍可更新。
 - 评教须在 10 分钟内先预览后提交同一份问卷及参数。PREVIEW_CHANGED 要求重新预览并取得确认。AREA_UNVERIFIED 表示尚未发起预约，ACTION_UNVERIFIED 要求先核对学校记录。
+
+### 站点和查询完整性
+
+- `auth status --all` 离线列出各网络站点。session 为 saved、absent 或 blocked（本人已退出），checked 是最近核验时间，verified 为 null。批量联网核验使用 `auth refresh`。
+- 作业列表的 `--due-from` 和 `--due-to` 按上海日期筛选，均包含边界。无截止时间使用 `--undated`，提交状态未知使用 `--unknown`。未提交并不表示允许补交。
+- 日程、待办、自习空间、作业列表和通知轮询返回 meta.complete。为 false 时检查 data.errors、meta.failed_courses、meta.failed_sources 和 meta.unmapped_courses，不要将部分结果当成全部记录。

@@ -53,7 +53,9 @@ class MockCampus:
                     ("大学物理", 5, "09:00", "11:00", "主楼B-101")]]
 
     def courses(self, args):
-        return [dict(id=i, course=name) for i, name in [(101, "高等数学"), (102, "数据结构"), (103, "大学物理")]]
+        term = self.terms(args)[0]
+        return [dict(id=i, course=name, term=term["term"], start_date=term["start"], end_date=term["end"])
+                for i, name in [(101, "高等数学"), (102, "数据结构"), (103, "大学物理")]]
 
     def assignments(self, args):
         rows = [(201, 102, "二叉树遍历实验", 1, "pending"), (202, 103, "实验误差分析", 4, "pending"),

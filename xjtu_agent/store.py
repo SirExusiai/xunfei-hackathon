@@ -388,6 +388,16 @@ def touch(version, site, stamp):
             db.execute("UPDATE sessions SET payload=? WHERE version=?", (protect(data), version))
 
 
+def clear_learning(profile, network):
+    """Keep pending evaluation confirmations intact."""
+    with closing(database()) as db, db:
+        return db.execute(
+            """DELETE FROM cache WHERE name=? AND (? IS NULL OR network=?)
+               AND (key IN ('courses', 'courses:v2') OR key LIKE 'tasks:%')""",
+            (profile, network, network),
+        ).rowcount
+
+
 def flush_cache(profile, network):
     with closing(database()) as db, db:
         db.execute("DELETE FROM cache WHERE name=? AND network=?", (profile, network))

@@ -77,9 +77,11 @@ def build_parser():
     refresh = sub(auth, "refresh", "按需刷新多个已授权站点", "refresh")
     forget = sub(auth, "forget", "移除自动恢复凭据，保留会话", "forget")
     status = sub(auth, "status", "查看本地会话，可选联网核验", "auth_status")
+    status.add_argument("--all", action="store_true", help="离线列出各网络的站点状态和最近核验时间")
     status.add_argument("--check", action="store_true", help="向所选站点核验当前会话")
     for node in (login, status):
-        node.add_argument("--service", choices=["academic", "attendance", "lms", "library", "card", "fitness", "qms", "venue"], default="academic",
+        node.add_argument("--service", choices=["academic", "attendance", "lms", "library", "card", "fitness", "qms", "venue"],
+                          default=None if node is status else "academic",
                           help="验证站点：教务、考勤、思源学堂、图书馆、校园卡、体测、本科评教或场馆")
     logout = sub(auth, "logout", "清除指定或当前账号的本地会话，默认清除该别名的两种网络", "logout")
     sites = ["academic", "attendance", "lms", "library", "card", "fitness", "qms", "venue"]
@@ -135,12 +137,17 @@ def build_parser():
     node.add_argument("--source", choices=["jwxt", "public"], default="jwxt", help="本科教务实时查询或上游公开快照（免登录）")
     node.add_argument("--export-svg", metavar="新文件", help="将过滤后的教室列表保存为 SVG")
     lms = commands(sub(top, "lms", "查询思源学堂"), "思源学堂命令")
+    sub(lms, "clear-cache", "清除当前别名的课程与作业缓存，可用 --network 限定网络", "clear_cache")
     courses = sub(lms, "courses", "列出我的课程及课程 ID", "courses")
     tasks = commands(sub(lms, "assignments", "查询课程作业"), "作业命令")
     node = sub(tasks, "list", "列出已发布作业、截止时间及提交状态", "assignments")
     node.add_argument("--course-id", type=int, metavar="课程ID", help="仅查询指定课程")
     node.add_argument("--pending", action="store_true", help="只返回已确认未提交的作业")
     node.add_argument("--overdue", action="store_true", help="仅显示已过期的未交作业")
+    node.add_argument("--due-from", metavar="日期", help="截止日期下限（含），上海时间 YYYY-MM-DD")
+    node.add_argument("--due-to", metavar="日期", help="截止日期上限（含），上海时间 YYYY-MM-DD")
+    node.add_argument("--undated", action="store_true", help="仅显示无截止时间的作业")
+    node.add_argument("--unknown", action="store_true", help="仅显示提交状态未知的作业")
     node.add_argument("--partial", action="store_true", help="保留可读课程并列出失败课程编号")
     for query in (courses, node):
         query.add_argument("--term", help="current 或学期码，如 2026-2027-1")
@@ -196,6 +203,18 @@ def prepare(args, today):
             raise invalid("别名限 1–48 个字、字母、数字、下划线或连字符。")
     if op == "assignments":
         args.failed_courses = []
+        args.due_from = parse_date(args.due_from).isoformat() if getattr(args, "due_from", None) else None
+        args.due_to = parse_date(args.due_to).isoformat() if getattr(args, "due_to", None) else None
+        if args.due_from and args.due_to and args.due_from > args.due_to:
+            raise invalid("--due-from 不能晚于 --due-to。")
+        if getattr(args, "undated", False) and (args.due_from or args.due_to or args.overdue):
+            raise invalid("--undated 不能与日期范围或 --overdue 同用。")
+        if getattr(args, "unknown", False) and (args.pending or args.overdue):
+            raise invalid("--unknown 不能与 --pending 或 --overdue 同用。")
+    if op == "auth_status":
+        if getattr(args, "all", False) and (args.check or args.service):
+            raise invalid("--all 仅用于离线总览。在线批量核验请使用 xjtu auth refresh。")
+        args.service = getattr(args, "service", None) or "academic"
     if getattr(args, "term", None) and not (op in ("courses","assignments","attendance_summary","agenda","today","todo") and args.term == "current") and not re.fullmatch(r"[0-9]{4}-[0-9]{4}-[1-3]", args.term):
         raise invalid("学期码示例为 2026-2027-1。")
     if op in {"records", "transactions"}:
@@ -258,6 +277,10 @@ def dispatch(args, mock, today):
             result.update(status="matching_transaction_found", transaction=MockCampus(today, args.profile).recharge(args.cents),
                 instruction="演示模式返回虚构的匹配流水。")
         return action_cli.portal(result, args, mock)
+    if op == "clear_cache":
+        args.provider_name = "local"
+        profile = None if mock else (store.account(args.profile) or {}).get("profile")
+        return dict(cleared=store.clear_learning(profile, args.network) if profile else 0)
     if op == "forget":
         if not mock:
             profile = (store.account(args.profile) or {}).get("profile")
@@ -288,6 +311,9 @@ def dispatch(args, mock, today):
     if op in {"status", "auth_status"}:
         record = {} if mock else store.account(args.profile) or {}
         networks = ["direct"] if mock else record.get("networks", [])
+        if op == "auth_status" and getattr(args, "all", False):
+            args.provider_name = "local"
+            return dashboard.site_status(record, args.network, mock)
         network = args.network or ("direct" if mock else record.get("network"))
         data = dict(session="demo" if mock else "saved" if network in networks else "absent",
                     role="undergrad" if mock else record.get("role"), verified=False,
@@ -311,10 +337,12 @@ def dispatch(args, mock, today):
         if op in ("courses","assignments"):
             if args.term=="current":
                 args.term=MockCampus(today).terms(args)[0]["term"]
-            if args.term and args.term!=MockCampus(today).terms(args)[0]["term"]:
-                return []
             if op=="assignments" and args.course_id is not None and args.course_id not in (101,102,103):
                 raise invalid("演示课程不存在。")
+            if args.term and args.term!=MockCampus(today).terms(args)[0]["term"]:
+                if op == "assignments" and args.course_id is not None:
+                    raise invalid("指定课程不在查询范围内。")
+                return []
         if op in {"login", "logout", "use"}:
             raise unavailable("演示身份已就绪，认证管理命令仅用于真实模式。")
         campus = MockCampus(today, args.profile)
@@ -368,6 +396,13 @@ def dispatch(args, mock, today):
     if op == "classrooms" and args.export_svg:
         args.exported = export_rooms(result, args)
     if op == "assignments":
+        if args.due_from or args.due_to:
+            result = [r for r in result if r["due_at"] and (not args.due_from or args.due_from <= r["due_at"][:10])
+                      and (not args.due_to or r["due_at"][:10] <= args.due_to)]
+        if getattr(args, "undated", False):
+            result = [r for r in result if not r["due_at"]]
+        if getattr(args, "unknown", False):
+            result = [r for r in result if r["status"] == "unknown"]
         if args.overdue:
             now = (today.isoformat()+"T12:00:00+08:00") if mock else clock().isoformat()
             result = [r for r in result if r["status"]=="pending" and r["due_at"] and r["due_at"] < now]
@@ -402,7 +437,11 @@ VALUES = dict(demo="演示", saved="已保存", absent="无", undergrad="本科�
               direct="直连", webvpn="校园 WebVPN", east="兴庆", west="雁塔", inno="创新港")
 
 
-LABELS.update(sites="已登录站点",method="登录方式",provider="来源",paused="暂停自动恢复", checked="最近核验",
+VALUES.update(blocked="已退出", absent="未保存", restricted="无下载权限", over_limit="超过上限",
+              skipped_video="跳过视频", unknown_size="大小未知", planned="待下载")
+LABELS.update(known_bytes="已知资源字节数", unknown_sizes="大小未知文件数", skipped="已略过文件数",
+              reused_files="复用文件数", manifest="归档清单")
+LABELS.update(cleared="已清除缓存条数", sites="已登录站点",method="登录方式",provider="来源",paused="暂停自动恢复", checked="最近核验",
               start_date="开始日期",end_date="结束日期",campus="校区",company="单位",category="类别",city="城市",
               major="专业",speaker="主讲",kind="类型",conflict="时间冲突", error="错误", code="代码",
               message="原因",month="月份",through="统计至",count="笔数",spent_cents="支出",recharged_cents="充值",
@@ -419,6 +458,15 @@ def human(data):
         return "没有符合条件的记录。"
     if isinstance(data, str):
         return data.rstrip()
+    if isinstance(data, dict) and "manifest" in data:
+        lines = [human({k:v for k,v in data.items() if k != "manifest"})]
+        for course in data["manifest"]:
+            lines.append("【" + course["course"] + "】")
+            for activity in course["activities"]:
+                if activity["files"]:
+                    lines.append(activity["title"])
+                    lines.append(human(activity["files"]))
+        return "\n".join(lines)
     if isinstance(data,dict) and any(k in SECTIONS and isinstance(v,(dict,list)) for k,v in data.items()):
         basic = {k:v for k,v in data.items() if k not in SECTIONS and k!="records"}
         lines = [human(basic)] if basic else []
@@ -429,6 +477,8 @@ def human(data):
         return "\n".join(lines) or "没有符合条件的记录。"
     rows = data if isinstance(data, list) else [data]
     def display(key, value, row):
+        if key == "verified" and value is None:
+            return "未检查"
         if key == "status" and "teacher" in row and value == "pending":
             return "待考勤"
         if isinstance(value, bool):
@@ -506,6 +556,9 @@ def main(argv=None):
         for key in ("cache_age", "selected_term", "term_basis", "unmapped_courses", "failed_courses", "failed_sources", "provider_name"):
             if hasattr(args, key):
                 reply["meta"][key] = getattr(args,key)
+        if args and args.operation in {"agenda", "today", "todo", "study_space", "assignments", "poll", "watch"}:
+            incomplete = any(reply["meta"].get(k) for k in ("failed_sources", "failed_courses", "unmapped_courses"))
+            reply["meta"]["complete"] = not (incomplete or isinstance(data, dict) and data.get("errors"))
         if not mock and args and hasattr(args,"provider_name"):
             reply["meta"]["source"]=args.provider_name
         if args and args.operation in ("jobs","lectures","fairs"):

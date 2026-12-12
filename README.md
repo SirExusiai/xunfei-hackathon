@@ -35,7 +35,7 @@ xjtu auth login --env-file .env --fix-permissions
 
 ```console
 xjtu doctor
-xjtu auth status
+xjtu auth status --all
 xjtu auth refresh --service academic --service attendance --service lms
 xjtu today
 xjtu todo
@@ -83,6 +83,20 @@ xjtu library booking --json
 ```
 
 用 `xjtu auth accounts` 查看账号别名和已保存的网络。用 `xjtu --network direct schedule today` 单次指定直连。用 `xjtu auth logout --network webvpn` 只退出 WebVPN，省略网络会清除当前别名的全部本地会话。
+
+## 查作业和归档课程
+
+`xjtu auth status --all` 离线列出当前别名在直连和 WebVPN 下的站点状态。已保存的票据仍可能过期，需要在线核验时用 `auth refresh`。作业列表按上海时间筛选，起止日期均包含在内。无截止时间和提交状态未知可分别用 `--undated`、`--unknown` 查看。用 `xjtu lms clear-cache` 清除当前别名的课程及作业缓存。
+
+```console
+xjtu lms assignments list --term current --pending --due-from 2026-12-14 --due-to 2026-12-20
+xjtu lms archive --course-id 102 --dry-run --skip-video
+xjtu lms archive --course-id 102 --skip-video --max-bytes 50000000 --resume --output local-exports/course.zip
+```
+
+请替换为本人可见的课程编号，提前创建私人导出目录。预检只读取元数据。仅需要资料活动时加 `--materials-only`。资源字节上限不含 ZIP 结构和清单，设置上限后会略过大小未知或超过剩余额度的文件。
+
+`--resume` 把已下载的完整文件保留在输出旁的 `.xjtu-parts-*` 目录。中断后用相同账号、网络和输出路径重跑，重新核验下载许可、文件信息及本地 SHA-256。成功后清理用过的文件，不覆盖已有 ZIP。放弃恢复时请自行删除对应的临时目录。不要共享临时目录或归档文件。
 
 ## 让 Agent 帮你安排复习
 

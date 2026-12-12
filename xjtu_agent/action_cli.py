@@ -100,11 +100,23 @@ def register(sub, commands, top, schedule, library, card, lms, tasks):
     selection = node.add_mutually_exclusive_group(required=True)
     selection.add_argument("--course-id", type=int, help="归档一门课程")
     selection.add_argument("--all", action="store_true", help="归档当前账号全部课程")
-    node.add_argument("--output", required=True, metavar="新ZIP文件")
+    node.add_argument("--output", metavar="新ZIP文件", help="实际归档时必填")
+    node.add_argument("--dry-run", action="store_true", help="只查看元数据、权限及预计大小")
+    node.add_argument("--materials-only", action="store_true", help="只归档资料活动")
+    node.add_argument("--skip-video", action="store_true", help="略过课程回放和视频附件")
+    node.add_argument("--max-bytes", type=int, help="资源总字节上限，跳过未知大小及超出预算的文件")
+    node.add_argument("--resume", action="store_true", help="保留并校验已完成文件，成功后清理")
 
 
 def validate(args, today):
     op = args.operation
+    if op == "archive":
+        if not args.dry_run and not args.output:
+            raise invalid("归档需要 --output，预检可用 --dry-run。")
+        if args.max_bytes is not None and args.max_bytes < 1:
+            raise invalid("--max-bytes 必须为正整数。")
+        if args.resume and args.dry_run:
+            raise invalid("--dry-run 不使用 --resume。")
     if op in {"evaluate", "reserve", "cancel_seat", "set_campus", "venue_cancel"} or (op == "homework_submit" and args.file):
         if not args.confirm:
             raise CampusError("CONFIRMATION_REQUIRED", "请核对本次操作对象和内容，再加 --confirm 执行。", 2)
