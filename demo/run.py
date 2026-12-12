@@ -33,13 +33,28 @@ def instant(day, value):
 def build_plan(start, classes, exams, assignments):
     """离线回放采用简单规则，在固定的候选时段中安排尚有余量的任务。"""
     busy, goals = {}, []
+    uncertain = []
     for event in classes + exams:
+        if not all(event.get(k) for k in ("date", "start", "end")):
+            uncertain.append(event["course"] + " 时间待核实")
+            if event.get("date"):
+                day = date.fromisoformat(event["date"])
+                busy.setdefault(day, []).append((instant(day, "00:00"), instant(day, "23:59")))
+            continue
         day = date.fromisoformat(event["date"])
         busy.setdefault(day, []).append((instant(day, event["start"]), instant(day, event["end"])))
     for row in assignments:
-        if row["status"] == "pending" and row["due_at"]:
-            goals.append([datetime.fromisoformat(row["due_at"]), "完成「" + row["title"] + "」", 2])
+        if row["status"] == "unknown":
+            uncertain.append(row["title"] + " 提交状态待核实")
+        elif row["status"] == "pending":
+            if not row.get("due_at"):
+                uncertain.append(row["title"] + " 截止时间待核实")
+                continue
+            deadline = datetime.fromisoformat(row["due_at"])
+            goals.append([deadline if deadline.tzinfo else deadline.replace(tzinfo=TZ), "完成「" + row["title"] + "」", 2])
     for exam in exams:
+        if not exam.get("date") or not exam.get("start"):
+            continue
         deadline = instant(date.fromisoformat(exam["date"]), exam["start"])
         goals.append([deadline, exam["course"] + "专项复习", 3])
     goals.sort(key=lambda g: g[0])
@@ -60,7 +75,7 @@ def build_plan(start, classes, exams, assignments):
             if len(blocks) >= 2:
                 break
         output.append((day, blocks))
-    return output
+    return output, [(title, hours) for _, title, hours in goals if hours], uncertain
 
 
 def codex_message(executable, prompt, output, env, schema=None):
@@ -137,17 +152,23 @@ def run_demo(args, env):
     exams = query(["exams", "list"], env)["data"]
     assignments = query(["lms", "assignments", "list"], env)["data"]
     start = date.fromisoformat(schedule["meta"]["start_date"])
-    plan = build_plan(start, schedule["data"], exams, assignments)
+    plan, gaps, uncertain = build_plan(start, schedule["data"], exams, assignments)
     print("\n考试与交付节点")
     for item in exams:
+        if not all(item.get(k) for k in ("date", "start", "end")):
+            continue
         print(f'  {item["date"]} {item["start"]}–{item["end"]}  {item["course"]}考试  {item["location"]}')
     for item in assignments:
-        if item["status"] == "pending":
+        if item["status"] == "pending" and item.get("due_at"):
             print(f'  {item["due_at"][:16].replace("T", " ")} 前  {item["title"]}')
     print("\n七天安排（每块 60 分钟，每天至多两块，课前课后预留 15 分钟）")
     for day, blocks in plan:
         desc = "；".join(f"{a:%H:%M}–{b:%H:%M} {title}" for a, b, title in blocks)
         print(f"{day} 周{'一二三四五六日'[day.weekday()]}  {desc or '机动休息，整理本周笔记'}")
+    for title, hours in gaps:
+        print(f"未排入计划  {title}  还需 {hours} 小时")
+    for item in uncertain:
+        print("待核实  " + item)
     return 0
 
 

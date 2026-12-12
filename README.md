@@ -67,7 +67,7 @@ xjtu agenda --next 7 --include lectures --include fairs --export-ics week.ics
 | 找空闲教室 | `xjtu classrooms search --campus 兴庆校区 --section 3` |
 | 预约图书馆座位 | `xjtu library reserve --area 区域码 --seat 座位号 --confirm` |
 | 去订体育场馆 | `xjtu venues list`，再运行 `xjtu venues book --venue-id 场馆编号 --open` |
-| 办理本科评教 | `xjtu evaluations list`，用 `evaluations preview` 核对评分和评语，再用 `evaluations submit` 提交 |
+| 办理本科评教 | `xjtu evaluations list`，用 `evaluations preview` 逐题核对选项、分值和评语，再用 `evaluations submit` 提交 |
 | 查余额、给校园卡充值 | `xjtu card balance`、`xjtu card recharge --open`。付款由本人在移动交通大学完成 |
 | 订阅学校或学院通知 | `xjtu notices subscribe --keyword 考试`，再运行 `xjtu notices watch` 接收新增通知 |
 
@@ -97,7 +97,7 @@ xjtu library booking --json
 
 向 Agent 输入：“帮我制定下周复习计划，结合课表、考试和未完成作业，合理安排每天的复习时间。”
 
-没有校园账号也可以在源码目录运行 `python demo/run.py`，观看使用虚构数据的七天复习计划。已登录 Codex CLI 时，运行 `python demo/run.py --agent` 可观看 Agent 自行选择和组合命令。
+没有校园账号也可以在源码目录运行 `python demo/run.py`，观看使用虚构数据的七天复习计划。时间不完整的任务会列为待核实，排不下的任务会显示还需多少小时。已登录 Codex CLI 时，运行 `python demo/run.py --agent` 可观看 Agent 自行选择和组合命令。
 
 ## 开发与验证
 

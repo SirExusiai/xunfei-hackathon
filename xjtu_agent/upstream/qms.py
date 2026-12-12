@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 import requests
-from ..core import expired
+from ..core import expired, unavailable
 
 QMS_BASE_URL = "https://qms.xjtu.edu.cn"
 QMS_TASKS_URL = f"{QMS_BASE_URL}/quality-client/my/tasks"
@@ -277,20 +278,30 @@ class QMSAutoJudge:
             minimum = float(options.get("min_range", 0))
             maximum = float(options.get("max_range", 100))
         except (TypeError, ValueError):
-            minimum, maximum = 0.0, 100.0
-        if maximum < minimum:
-            minimum, maximum = maximum, minimum
-        value = minimum + (maximum - minimum) * percent / 100.0
+            raise unavailable("评分范围不明确，请本人在学校页面填写。") from None
+        if not math.isfinite(maximum - minimum) or maximum <= minimum:
+            raise unavailable("评分范围不明确，请本人在学校页面填写。")
+        value = minimum + (maximum - minimum) * (percent / 100.0)
         return self._round_score(value, options.get("decimal_places", 0))
 
     @staticmethod
-    def _choice_index(choices: list[dict[str, Any]], percent: float) -> int:
-        if not choices:
-            return -1
-        if percent >= 99.999:
-            return 0
-        index = round((100.0 - percent) / 100.0 * (len(choices) - 1))
-        return max(0, min(len(choices) - 1, int(index)))
+    def _scored_choice(question, percent):
+        choices = question.get("choices") or []
+        try:
+            ids = [str(choice["id"]) for choice in choices]
+            raw = [choice["options"]["score"] for choice in choices]
+            scores = [float(score) for score in raw]
+        except (TypeError, ValueError, KeyError, OverflowError):
+            raise unavailable("选项缺少明确分值，请本人在学校页面选择。") from None
+        if (len(scores) < 2 or len(set(scores)) != len(scores) or len(set(ids)) != len(ids)
+                or any(not c["id"] for c in choices) or any(isinstance(v, bool) for v in raw)
+                or not all(map(math.isfinite, scores)) or not math.isfinite(max(scores) - min(scores))):
+            raise unavailable("无法按分值唯一确定选项，请本人在学校页面选择。")
+        target = min(scores) + (max(scores) - min(scores)) * (percent / 100)
+        distance = [abs(score - target) for score in scores]
+        if distance.count(min(distance)) > 1:
+            raise unavailable("目标分值位于两个选项正中，请调整比例或本人在学校页面选择。")
+        return choices[distance.index(min(distance))]
 
     @staticmethod
     def _subjective_text(question: dict[str, Any], comment: str) -> str:
@@ -308,10 +319,10 @@ class QMSAutoJudge:
         qid = str(question.get("id") or "")
         qtype = str(question.get("type") or "")
         options = question.get("options") or {}
-        if not qid:
-            return None
         if qtype == "TEXT_TITLE":
             return None
+        if not qid or any(not sub.get("id") for sub in question.get("sub_questions") or []):
+            raise unavailable("问卷题号不完整，请本人在学校页面核对。")
         base: dict[str, Any] = {
             "answer": [],
             "question_id": qid,
@@ -332,24 +343,19 @@ class QMSAutoJudge:
                         "score": value,
                     }
                     for sub in sub_questions
-                    if sub.get("id")
                 ]
             else:
                 base["score"] = self._scoring_value(question, percent)
             return base
         if qtype == "MATRIX":
-            choices = [choice for choice in (question.get("choices") or []) if isinstance(choice, dict)]
-            index = self._choice_index(choices, percent)
-            if index < 0:
-                return base
-            choice = choices[index]
-            choice_score = (choice.get("options") or {}).get("score")
+            choice = self._scored_choice(question, percent)
+            if not question.get("sub_questions"):
+                raise unavailable("矩阵题缺少子题，请本人在学校页面核对。")
+            choice_score = choice["options"]["score"]
             child_answers = []
             total = 0.0
             for sub in question.get("sub_questions") or []:
                 sub_id = sub.get("id")
-                if not sub_id:
-                    continue
                 child_answers.append(
                     {
                         "answer": choice.get("id"),
@@ -358,10 +364,7 @@ class QMSAutoJudge:
                         "score": choice_score,
                     }
                 )
-                try:
-                    total += float(choice_score or 0)
-                except (TypeError, ValueError):
-                    pass
+                total += float(choice_score)
             base["answer"] = child_answers
             base["score"] = total
             return base
@@ -370,17 +373,12 @@ class QMSAutoJudge:
             if qtype == "SHORT_ANSWER":
                 base["preset_replies"] = []
             return base
-        if qtype in ("SINGLE_SELECTION", "MULTI_SELECTION"):
-            choices = [choice for choice in (question.get("choices") or []) if isinstance(choice, dict)]
-            index = self._choice_index(choices, percent)
-            if index < 0:
-                return base
-            choice = choices[index]
+        if qtype == "MULTI_SELECTION":
+            raise unavailable("无法用单个评分比例推断多选题，请本人在学校页面选择。")
+        if qtype == "SINGLE_SELECTION":
+            choice = self._scored_choice(question, percent)
             choice_id = choice.get("id")
-            if qtype == "MULTI_SELECTION":
-                base["answer"] = [choice_id] if choice_id else []
-            else:
-                base["answer"] = choice_id
+            base["answer"] = choice_id
             choice_options = choice.get("options") or {}
             base["score"] = choice_options.get("score")
             if choice_options.get("star"):
@@ -392,26 +390,45 @@ class QMSAutoJudge:
             raise QMSError("QMS 出现了暂不支持的评价题型：EVALUATION")
         raise QMSError("当前题型无法生成完整的拟答内容。")
 
-    def build_more_survey_answers(self, detail: dict[str, Any], percent: Any, comment: str) -> list[dict[str, Any]]:
+    @staticmethod
+    def _review(question, answer):
+        title = localized(question.get("header")) or localized(question.get("title"))
+        choices = {c["id"]: localized(c.get("text")) for c in question.get("choices") or []}
+        children = question.get("sub_questions") or []
+        rows = zip(children, answer["answer"], strict=True) if children else [(None, answer)]
+        for sub, row in rows:
+            text = title
+            if sub:
+                text = " / ".join(filter(None, [text, localized(sub.get("text")) or str(sub["id"])]))
+            item = dict(question=text or row["question_id"], score=row["score"])
+            if row["question_type"] == "SINGLE_SELECTION":
+                item["choice"] = choices[row["answer"]] or str(row["answer"])
+            elif isinstance(row["answer"], str):
+                item["comment"] = row["answer"]
+            yield item
+
+    def build_more_survey_answers(self, detail: dict[str, Any], percent: Any, comment: str, *, review=None) -> list[dict[str, Any]]:
         percent_value = self._clamp_percent(percent)
         label_surveys = detail.get("labelSurvey") or detail.get("label_survey") or []
         if not isinstance(label_surveys, list):
             raise QMSError("QMS 问卷结构异常：缺少 labelSurvey")
         result: list[dict[str, Any]] = []
         for label in label_surveys:
-            if not isinstance(label, dict):
-                continue
-            survey = label.get("survey") or {}
-            survey_id = survey.get("id")
-            if not survey_id:
-                continue
+            survey = label.get("survey") if isinstance(label, dict) else None
+            if not isinstance(survey, dict) or not survey.get("id"):
+                raise unavailable("问卷信息不完整，请本人在学校页面核对。")
+            survey_id = survey["id"]
             answers = []
             for question in survey.get("questions") or []:
                 if not isinstance(question, dict):
-                    continue
+                    raise unavailable("题目信息不完整，请本人在学校页面核对。")
                 answer = self._build_answer(question, percent_value, comment)
                 if answer is not None:
                     answers.append(answer)
+                    if review is not None:
+                        review.extend(self._review(question, answer))
+            if not answers:
+                raise unavailable("未找到可填写的题目，请本人在学校页面核对。")
             result.append({"answers": answers, "survey_id": survey_id})
         if not result:
             raise QMSError("QMS 问卷结构异常：没有可填写的问卷")

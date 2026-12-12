@@ -35,3 +35,16 @@ def apply(rows, filename, start, end):
         else:
             raise invalid("新增课次已存在。")
     return sorted(rows, key=lambda r: (r["date"], r["start_section"], r["course"]))
+
+
+def conflicts(rows):
+    """在全部增删完成后，按日期和节次对已排序的课表检查交集。"""
+    active = []
+    result = []
+    for row in rows:
+        active = [r for r in active if r["date"] == row["date"] and r["end_section"] >= row["start_section"]]
+        for other in active:
+            result.append(dict(date=row["date"], courses=[other["course"], row["course"]],
+                               start_section=row["start_section"], end_section=min(other["end_section"], row["end_section"])))
+        active.append(row)
+    return result
