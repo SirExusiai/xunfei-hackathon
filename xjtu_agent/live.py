@@ -8,13 +8,13 @@ from urllib.parse import urlsplit
 from lxml.etree import ParserError
 import requests
 
-from . import auth, store
+from . import auth, learning, store, session_state as state
 from .campus_services import CampusServices, public_query
 from .exports import save_file
 from .service_actions import ServiceActions
 from .upstream.qms import QMSError
 from .upstream.venue import VenueAPIError, VenueBookingTimeError
-from .core import CampusError, days, expired, invalid, lesson, local_timestamp, unavailable
+from .core import CampusError, clock, days, expired, invalid, lesson, local_timestamp, unavailable
 from .upstream.attendance.attendance import Attendance
 from .upstream.auth.util import ServerError
 from .upstream.fitness.score import Fitness
@@ -87,6 +87,7 @@ class LiveCampus(CampusServices, ServiceActions):
         else:
             api = Attendance(self.session, self.graduate)
             term = api.getNearTerm()
+            self.session.academic_term = term["name"]
             if getattr(args, "term", None):
                 matches = [row for row in api.semesters if api._term_name(row) == args.term]
                 if not matches:
@@ -148,14 +149,12 @@ class LiveCampus(CampusServices, ServiceActions):
         return result
 
     def courses(self, args):
-        return [dict(id=r["id"], course=r["name"]) for r in LMSUtil(self.session).get_my_courses()]
+        return learning.courses(self.session, args, LMSUtil(self.session))
 
     def assignments(self, args):
         lms = LMSUtil(self.session)
-        rows = []
-        for course in self.courses(args):
-            if args.course_id not in (None, course["id"]):
-                continue
+        def detail_rows(course):
+            rows = []
             for item in lms.get_course_activities(course["id"]):
                 if item["type"] != "homework" or item["published"] is False:
                     continue
@@ -165,8 +164,8 @@ class LiveCampus(CampusServices, ServiceActions):
                 rows.append(dict(id=detail["id"], course_id=course["id"], course=course["course"],
                                  title=detail["title"], due_at=local_timestamp(detail.get("end_time")),
                                  status=submission_status(lms, detail)))
-        return rows
-
+            return rows
+        return learning.assignments(self.session, args, lms, detail_rows)
 
     def archive_activities(self, course_id):
         return [r for r in LMSUtil(self.session).get_course_activities(course_id) if r.get("published") is True]
@@ -256,7 +255,7 @@ def fetch(operation, args, saved):
         site = "card"
     elif operation in {"years", "fitness_scores"}:
         site = "fitness"
-    elif operation in {"areas", "seats", "booking", "reserve", "cancel_seat", "library_manage", "campus", "set_campus", "layout"}:
+    elif operation in {"availability", "areas", "seats", "booking", "reserve", "cancel_seat", "library_manage", "campus", "set_campus", "layout"}:
         site = "library"
     elif operation in {"evaluations", "evaluate", "preview"}:
         site = "qms"
@@ -283,28 +282,55 @@ def fetch(operation, args, saved):
         raise unavailable("此命令依赖本科教务系统，当前研究生身份缺少已核实的对应接口。")
 
     def query(session):
+        if profile and payload.get("scoped"):
+            session.cache_context = (profile, session.network, version)
+        session.identity = payload.get("identity") or profile
+        if payload.get("term_date") == clock().date().isoformat():
+            session.academic_term = payload.get("term")
         if operation == "check":
-            auth.verify(session, site)
+            if not auth._verified(session, site):
+                raise expired()
             return dict(session="saved", role=role, verified=True, service=site, network=session.network)
         try:
+            if operation == "homework_submit":
+                try:
+                    return LiveCampus(session).homework_submit(args)
+                finally:
+                    store.flush_cache(profile, session.network)
             return getattr(LiveCampus(session), operation)(args)
         except ServerError as exc:
             if str(exc.code) == "401":
                 raise expired() from None
             raise
 
-    with auth.Session(role, payload) as session, ExitStack() as renewal:
-        def renew_site():
+    if site in payload.get("blocked", []):
+        raise CampusError("AUTH_REQUIRED", f"已退出该站点，请运行 xjtu auth login --service {site}。", 3)
+    with auth.Session(role, state.select(payload, site)) as session, ExitStack() as renewal:
+        def renew_site(gateway=False):
+            nonlocal session, version, payload
             # 普通读取不持锁。首次授权或失效换票与显式登录互斥，直到核验结果写回。
             if profile:
-                renewal.enter_context(store.login_lock(profile))
+                owner = renewal.enter_context(store.login_lock(profile))
                 current = store.read(metadata=True, profile=profile, network=session.network)
                 if current != (version, role):
                     raise CampusError("SESSION_CHANGED", "本地会话已被其他进程更新，请核对账号后重新查询。", 3)
-            auth.authorize(session, site)
+            try:
+                if gateway:
+                    raise expired()
+                auth.authorize(session, site)
+            except CampusError as exc:
+                if exc.code != "AUTH_EXPIRED" or not profile or operation in WRITES_AND_HANDOFFS:
+                    raise
+                version, _, payload = auth.recover(profile, site, session.network, (version,role,payload), owner)
+                session = renewal.enter_context(auth.Session(role, state.select(payload, site)))
 
         if site == "library" and session.network == "webvpn":
-            auth.verify_library_gateway(session, profile)
+            try:
+                auth.verify_library_gateway(session, profile)
+            except CampusError as exc:
+                if exc.code != "AUTH_EXPIRED" or not profile or not store.provider(profile):
+                    raise
+                renew_site(True)
         try:
             if site not in session.sites:
                 renew_site()
@@ -331,9 +357,18 @@ def fetch(operation, args, saved):
                 option = f" --profile={profile}" if profile else ""
                 raise CampusError("AUTH_EXPIRED", f"本站需要本人重新验证，请使用原账号运行 xjtu auth login{option} --service {site} --network {session.network}。", 3) from None
             raise
-        updated = session.snapshot()
-        if updated != payload:
-            store.save(role, updated, previous=version)
+
+        original = state.select(payload, site)
+        snapshot = session.snapshot()
+        dirty = any(original.get(k) != v for k,v in snapshot.items())
+        if dirty or (payload.get("scoped") and not getattr(args, "cache_only",False)):
+            updated = state.updated(payload, session, site)
+            if not dirty and payload.get("scoped") and all(payload.get(k)==updated.get(k) for k in ("term","term_date","identity")):
+                store.touch(version,site,updated["checked"][site])
+            elif updated != payload and not store.save(role, updated, previous=version):
+                if operation in WRITES_AND_HANDOFFS:
+                    raise CampusError("ACTION_UNVERIFIED", "办理期间会话改变，请先核对结果。", 4)
+                state.changed()
         return result
 
 

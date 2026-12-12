@@ -1,0 +1,93 @@
+"""Split a network snapshot into shared SSO and independent service state."""
+
+from .core import clock, CampusError
+
+HOSTS = {
+    "academic": ("jwxt", "gmis"),
+    "attendance": ("bk-kq", "yjs-kq"),
+    "lms": ("lms", "rms-v5", "identity1"),
+    "fitness": ("tyxylp",),
+    "card": ("ncard",),
+    "qms": ("qms",),
+    "venue": ("202.117.17.144",),
+    "library": ("rg.lib",),
+}
+FIELDS = {"attendance": "attendance_token", "card": "card_token", "fitness": "fitness_referer"}
+
+
+def scope(cookie):
+    host = cookie["domain"].lstrip(".").removesuffix(".xjtu.edu.cn")
+    if host == "webvpn":
+        from .upstream.auth.vpn import getCiphertext
+
+        path = cookie["path"]
+        for site, names in HOSTS.items():
+            if any(getCiphertext(n + ".xjtu.edu.cn") in path for n in names):
+                return site
+        return "shared"
+    if host in ("org", "login"):
+        return "shared"
+    return next((k for k, names in HOSTS.items() if host in names), None)
+
+
+def select(data, site):
+    if not data.get("scoped"):
+        return data
+    view = dict(data)
+    view["cookies"] = [c for c in data["cookies"] if c["scope"] in ("shared", site)]
+    view["cookies"] = [{k: v for k, v in c.items() if k != "scope"} for c in view["cookies"]]
+    for other, field in FIELDS.items():
+        if other != site:
+            view.pop(field, None)
+    return view
+
+
+def drop(data, site):
+    result = dict(data)
+    result["cookies"] = [c for c in data.get("cookies", []) if (c.get("scope") or scope(c)) != site]
+    result["sites"] = sorted(set(data.get("sites", [])) - {site})
+    result["blocked"] = sorted(set(data.get("blocked", [])) | {site})
+    result["checked"] = {k: v for k, v in data.get("checked", {}).items() if k != site}
+    if site in FIELDS:
+        result.pop(FIELDS[site], None)
+    return result
+
+
+def updated(old, session, site):
+    new = session.snapshot()
+    # Retain service cookies only for the same account. Replace the shared
+    # cookie jar as a unit, including removals and expirations.
+    retained = [
+        dict(c, scope=label)
+        for c in old.get("cookies", [])
+        if (label := c.get("scope") or scope(c)) not in (None, site, "shared")
+    ]
+    cookies = [dict(c, scope=scope(c) or site) for c in new["cookies"]]
+    unique = {(c["domain"], c["path"], c["name"]): c for c in retained + cookies}
+    new.update(
+        scoped=True,
+        cookies=list(unique.values()),
+        sites=sorted(set(old.get("sites", [])) | set(new["sites"]) | {site}),
+        blocked=sorted(set(old.get("blocked", [])) - {site}),
+        checked={**old.get("checked", {}), site: clock().isoformat()},
+        identity=old.get("identity"),
+        method=old.get("method"),
+    )
+    if getattr(session, "academic_term", None):
+        new["term"] = session.academic_term
+        new["term_date"] = clock().date().isoformat()
+    elif old.get("term"):
+        new.update(term=old["term"], term_date=old.get("term_date"))
+    verified = getattr(session, "verified_id", None)
+    if verified and new["identity"] and new["identity"] != verified:
+        raise CampusError("ACCOUNT_MISMATCH", "教务核验账号不一致，请使用独立别名。", 3)
+    if verified:
+        new["identity"] = verified
+    for other, field in FIELDS.items():
+        if site != other and old.get(field):
+            new[field] = old[field]
+    return new
+
+
+def changed():
+    raise CampusError("SESSION_CHANGED", "账号或会话已变更，请核对后再查询。", 3)

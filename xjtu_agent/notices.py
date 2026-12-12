@@ -9,7 +9,7 @@ import sys
 import time
 from urllib.parse import urljoin, urlsplit
 
-from . import store
+from . import store, discovery
 from .core import CampusError, invalid
 
 URLS = {"teaching": "https://dean.xjtu.edu.cn/jxxx/jxtz2.htm",
@@ -20,7 +20,11 @@ CHANGE_WORDS = ("调课", "停课", "调停课", "补课", "停开", "调休", "
 @cache
 def channels():
     content = files("xjtu_agent.upstream").joinpath("notice_channels.json").read_text("utf-8")
-    return json.loads(content)
+    data=json.loads(content)
+    for key,name,url in (("hq/tzgg","后勤保障部 · 通知公告","https://hq.xjtu.edu.cn/tzgg.htm"),
+                         ("nic/weekly","网信中心 · 服务运维通报","https://nic.xjtu.edu.cn/xwzx/wxfwywtb.htm")):
+        data[key]=dict(name=name,url=url,selectors={},tags=[])
+    return data
 
 
 def read_channel(response, config, source, session):
@@ -74,6 +78,8 @@ def read_page(body, url, source):
 
 
 def fetch_feed(source, pages, mock, today):
+    if source in discovery.FEEDS:
+        return [row for page in range(1,pages+1) for row in discovery.query(source,today,page=page,mock=mock)]
     if mock:
         return [dict(title="本科课程临时调课通知（示例）", date=today.isoformat(),
                      url="https://example.invalid/course-change", source=source)]
@@ -131,7 +137,11 @@ def poll(db, args, mock, today):
     rules = list(db.execute("SELECT id,source,keyword,hook FROM subscriptions ORDER BY id"))
     for key, source, keyword, hook in rules:
         if source not in feeds:
-            feeds[source] = fetch_feed(source, args.pages, mock, today)
+            try:
+                feeds[source] = fetch_feed(source, args.pages, mock, today)
+            except CampusError as exc:
+                feeds[source] = []
+                args.failed_sources = [*getattr(args,"failed_sources",[]),dict(source=source,code=exc.code)]
         for row in reversed(feeds[source]):
             if keyword.casefold() not in row["title"].casefold():
                 continue
@@ -152,9 +162,11 @@ def run(args, mock, today):
     op = args.operation
     if op == "sources":
         rows = [dict(id=k, name=v["name"], url=v["url"]) for k, v in channels().items()]
+        rows.extend(dict(id=k,name=n,url=u) for k,(n,u) in discovery.FEEDS.items())
+        rows.append(dict(id="teaching",name="教务处 · 教学通知（默认）",url=URLS["teaching"]))
         rows.append(dict(id="courses", name="教务处 · 课程安排", url=URLS["courses"]))
         return [r for r in rows if args.keyword.casefold() in (r["name"] + r["id"]).casefold()]
-    if hasattr(args, "source") and args.source not in URLS and args.source not in channels():
+    if hasattr(args, "source") and args.source not in discovery.FEEDS and args.source not in URLS and args.source not in channels():
         raise invalid("未知通知栏目，请用 notices sources 查询编号。")
     if not 1 <= getattr(args, "pages", 1) <= 30:
         raise invalid("可读取 1–30 页通知。")

@@ -6,7 +6,7 @@
 | --- | --- |
 | `xjtu status` | 版本、模式、上海当天日期、本地会话摘要 |
 | `xjtu auth status` | `saved` 只表示已保存。用 `xjtu auth status --network webvpn --check --service library` 在线验证 WebVPN 下的图书馆会话 |
-| `xjtu auth login --role undergrad` | 先核验所选网络的已有会话，优先复用单点登录。研究生用独立别名和 graduate。可选 `--service lms` 或 `--service attendance`，遇到图形校验可加 `--captcha`。本人明确要求重新认证时加 `--force`，成功后才替换该网络的会话 |
+| `xjtu auth login --role undergrad` | 先核验所选网络的已有会话，优先复用单点登录。研究生用独立别名和 graduate。可选 `--service lms` 或 `--service attendance`，遇到图形校验可加 `--captcha`。本人明确要求重新认证时加 `--force`，核验成功后更新目标站点及同网络统一认证状态 |
 | `xjtu auth logout --profile 本科 --network webvpn` | 只清除该别名的 WebVPN 本地会话。省略网络会清除该别名的全部本地会话 |
 | `xjtu schedule today`、`tomorrow` | 当天或次日的当前学期课程 |
 | `xjtu schedule week --next` | 下周一至日。省略 --next 表示本周，亦可用 --date YYYY-MM-DD 指定周。输出含 date/course/location/start_section/end_section/start/end，meta 含查询起止日期 |
@@ -90,3 +90,17 @@
 ```
 
 真实办理需要核对账号、对象和具体内容。收到 ACTION_UNVERIFIED，应先查座位预约、场馆订单、评教、作业或校园卡流水。禁止自动重试状态未知的写入。CONFIRMATION_REQUIRED 表示还需要用户授权。Webhook 投递失败返回 DELIVERY_FAILED。
+
+## 0.4 跨站查询和账号管理
+
+- `xjtu doctor` 只读本机依赖、图形环境和账号摘要。`auth status` 的 sites 为已保存站点，checked 为上次核验时间，provider 表示有无授权恢复，paused 表示暂停。用 `auth refresh` 逐站核验当前网络，可重复指定 `--service`。逐条检查 verified 和 error。
+- `auth login --remember` 用系统钥匙串，需安装 `.[live,remember]`。`auth login --env-file 文件` 显式绑定本地文件，支持 account 和 password 键。两者均由用户在其个人终端操作。凭据拒绝后需重新绑定，遇到 MFA 交还本人。不要把密码作为 CLI 参数传递。
+- `auth forget` 只清理自动恢复授权。`auth logout --service lms` 退出当前网络的单站，显式登录该站后恢复使用。遇到 ACCOUNT_MISMATCH 或 IDENTITY_UNKNOWN 使用独立别名。无法核验旧账号时不要直接清除其会话。
+- `today` 显示今天与三天内截止事项。`agenda --next 7` 合并课表、考试和作业，选加 `--include lectures --include fairs` 和 `--export-ics 新文件.ics`。时间为上海时区，ICS 转换为 UTC。冲突用 conflict 标注。无时间的记录在 uncertain 中，导出只包含具有明确时间的 events。活动来自官网列表首个返回页，未声明的结束时间保持未知。
+- `todo` 返回 pending、overdue、undated、unknown。聚合结果必须检查 data.errors。日程和待办默认查询当前学期作业。可用 `--term 2026-2027-1` 指定作业学期，课表和考试仍查当前学期。
+- `lms courses` 和 `lms assignments list` 默认全量，可用 `--term current` 或学期码。优先使用当日已核验教务或考勤学期，否则按月份估算，查看 meta.selected_term、term_basis 和 unmapped_courses。课程目录缓存 6 小时，作业缓存 10 分钟，meta.cache_age 以秒为单位。加 `--refresh` 强制刷新。`--overdue` 只列过期未交，`--partial` 保留可用课程并列出 meta.failed_courses。交付前重新核验详情。
+- `attendance summary --term current` 返回 courses 与逐条 records。课程名缺失时依据同日节次匹配课表，歧义项列为未匹配。`card summary --month 2026-12` 按分统计支出、充值、退款及其他入账，日均按当月已过日历天数计算。
+- `study-space --campus 兴庆校区 --section 3 --end-section 4` 可选 --building 和 --date，教务不可读时尝试公开快照。live_seats 始终表示查询瞬间的图书馆状态。`library availability --campus east` 要求与当前图书馆校区一致，不自动切换。
+- `jobs list --keyword 人工智能 --city 西安`、`jobs fairs --next 7 --campus 兴庆校区`、`lectures list --next 14` 支持 --page。城市及部分筛选作用于该页。讲座详情用 `lectures show 编号`。`services search 邮箱` 返回校方办事指南。公开招聘与讲座链接可能指向校外网站，请核实后自行打开。
+- `notices subscribe --source lectures --keyword 机器人` 支持 jobs、fairs、lectures、hq/tzgg、nic/weekly。轮询检查 meta.failed_sources。部分来源失败时其他订阅仍可更新。
+- 评教须在 10 分钟内先预览后提交同一份问卷及参数。PREVIEW_CHANGED 要求重新预览并取得确认。AREA_UNVERIFIED 表示尚未发起预约，ACTION_UNVERIFIED 要求先核对学校记录。

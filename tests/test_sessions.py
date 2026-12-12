@@ -40,7 +40,7 @@ class Sessions(ExtensionCase):
         self.assertIsNone(store.read(network="direct"))
         self.assertEqual(store.read(profile="B", network="direct")[0], "b")
         with closing(store.database()) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(db.execute("SELECT payload FROM sessions WHERE version='a'").fetchone()[0], blob)
         self.save("direct")
         self.assertEqual(store.read(network="webvpn")[0], "a")

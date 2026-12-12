@@ -1,8 +1,9 @@
 """按本地别名及网络隔离会话。每个别名保留一项默认网络，按版本保护并发写回。"""
+
 import json
 import os
 from contextlib import closing, contextmanager
-from hashlib import sha256
+import time
 from pathlib import Path
 import sqlite3
 import uuid
@@ -33,16 +34,30 @@ def _connect(filename, timeout=5):
 
 @contextmanager
 def login_lock(profile):
-    """独立的 SQLite 写锁。无需在会话数据库上长时间持锁，进程退出时系统释放锁。"""
-    digest = sha256(profile.encode("utf-8")).hexdigest()
-    with closing(_connect(f"login-{digest}.sqlite3", timeout=0)) as conn:
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-        except sqlite3.OperationalError as exc:
-            if exc.sqlite_errorcode not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                raise
-            raise CampusError("LOGIN_IN_PROGRESS", "该别名正在登录或退出，请等待完成后再查询登录状态。", 3) from None
-        yield
+    """Short transactions only. A dead process cannot strand its lease."""
+    owner = uuid.uuid4().hex
+    with closing(database()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT pid,expires FROM leases WHERE name=?", (profile,)).fetchone()
+        if row and row[1] > time.time():
+            alive = True
+            if os.name == "posix":
+                try:
+                    os.kill(row[0], 0)
+                except ProcessLookupError:
+                    alive = False
+                except PermissionError:
+                    pass
+            if alive:
+                raise CampusError("LOGIN_IN_PROGRESS", "该别名正在登录或退出，请稍后再试。", 3)
+        db.execute(
+            "INSERT OR REPLACE INTO leases VALUES(?,?,?,?)", (profile, owner, os.getpid(), time.time() + 600)
+        )
+    try:
+        yield owner
+    finally:
+        with closing(database()) as db, db:
+            db.execute("DELETE FROM leases WHERE name=? AND owner=?", (profile, owner))
 
 
 def database():
@@ -50,14 +65,29 @@ def database():
     try:
         conn.execute("PRAGMA secure_delete=ON")
         conn.execute("PRAGMA foreign_keys=ON")
-        if conn.execute("PRAGMA user_version").fetchone()[0] != 3:
+        if conn.execute("PRAGMA user_version").fetchone()[0] != 4:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 # 多个 CLI 同时首次启动时，持锁后再次检查版本。
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
                 if version in (0, 2):
                     _migrate(conn)
-                elif version != 3:
+                if version in (0, 2, 3):
+                    if version == 3:
+                        for network, blob in conn.execute("SELECT network,payload FROM sessions"):
+                            if _decode(blob).get("network", "direct") != network:
+                                raise CampusError("STATE_ERROR", "无法升级网络不匹配的旧会话。", 6)
+                    conn.execute(
+                        "CREATE TABLE leases(name TEXT PRIMARY KEY, owner TEXT, pid INTEGER, expires REAL)"
+                    )
+                    conn.execute(
+                        "CREATE TABLE providers(name TEXT PRIMARY KEY REFERENCES profiles(name) ON DELETE CASCADE, config BLOB)"
+                    )
+                    conn.execute(
+                        "CREATE TABLE cache(name TEXT REFERENCES profiles(name) ON DELETE CASCADE, network TEXT, key TEXT, stamp REAL, value BLOB, PRIMARY KEY(name,network,key))"
+                    )
+                    conn.execute("PRAGMA user_version=4")
+                elif version != 4:
                     raise CampusError("STATE_ERROR", "无法识别本地会话数据库版本。", 6)
         return conn
     except BaseException:
@@ -78,8 +108,11 @@ def _migrate(conn):
         network TEXT NOT NULL CHECK(network IN ('direct','webvpn')),
         version TEXT UNIQUE NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(name,network))""")
     if "profiles" in tables or "session" in tables:
-        query = ("SELECT name,role,active,version,payload FROM old_profiles" if "profiles" in tables
-                 else "SELECT 'default',role,1,version,payload FROM session")
+        query = (
+            "SELECT name,role,active,version,payload FROM old_profiles"
+            if "profiles" in tables
+            else "SELECT 'default',role,1,version,payload FROM session"
+        )
         for name, role, active, version, blob in conn.execute(query):
             network = _decode(blob).get("network", "direct")
             conn.execute("INSERT INTO profiles VALUES (?,?,?,?)", (name, role, active, network))
@@ -93,6 +126,7 @@ def protect(data):
     blob = json.dumps(data, ensure_ascii=True).encode()
     if os.name == "nt":
         import win32crypt
+
         return win32crypt.CryptProtectData(blob, "XJTU Agent CLI", None, None, None, 1)
     return blob
 
@@ -100,6 +134,7 @@ def protect(data):
 def unprotect(blob):
     if os.name == "nt":
         import win32crypt
+
         _, blob = win32crypt.CryptUnprotectData(blob, None, None, None, 1)
     return json.loads(blob)
 
@@ -121,9 +156,11 @@ def read(*, metadata=False, profile=None, network=None):
         return None
     columns = "s.version,p.role" if metadata else "s.version,p.role,s.payload,s.network"
     with closing(database()) as conn:
-        row = conn.execute(f"""SELECT {columns} FROM profiles p JOIN sessions s ON s.name=p.name
+        row = conn.execute(
+            f"""SELECT {columns} FROM profiles p JOIN sessions s ON s.name=p.name
             WHERE (p.name=? OR (? IS NULL AND p.active=1)) AND s.network=COALESCE(?,p.network)""",
-            (profile, profile, network)).fetchone()
+            (profile, profile, network),
+        ).fetchone()
     if not row or metadata:
         return row
     data = _decode(row[2])
@@ -132,31 +169,55 @@ def read(*, metadata=False, profile=None, network=None):
     return row[0], row[1], data
 
 
-def save(role, data, previous=None, profile="default"):
+def save(role, data, previous=None, profile="default", *, owner=None, provider=None):
     blob = protect(data)
     network = data.get("network", "direct")
     version = uuid.uuid4().hex
     with closing(database()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if (
+            owner
+            and not conn.execute("SELECT 1 FROM leases WHERE name=? AND owner=?", (profile, owner)).fetchone()
+        ):
+            raise CampusError("SESSION_CHANGED", "登录锁已过期，请重新核验。", 3)
         if previous is None:
             conn.execute("UPDATE profiles SET active=0 WHERE active=1")
-            if not conn.execute("""INSERT INTO profiles VALUES (?,?,1,?)
+            if not conn.execute(
+                """INSERT INTO profiles VALUES (?,?,1,?)
                     ON CONFLICT(name) DO UPDATE SET active=1, network=excluded.network
-                    WHERE profiles.role=excluded.role""", (profile, role, network)).rowcount:
+                    WHERE profiles.role=excluded.role""",
+                (profile, role, network),
+            ).rowcount:
                 raise invalid("该别名已绑定其他身份，请为新身份使用不同别名。")
             conn.execute("INSERT OR REPLACE INTO sessions VALUES (?,?,?,?)", (profile, network, version, blob))
         else:
-            conn.execute("UPDATE sessions SET version=?,payload=? WHERE version=? AND network=?",
-                         (version, blob, previous, network))
+            return bool(
+                conn.execute(
+                    "UPDATE sessions SET version=?,payload=? WHERE version=? AND network=?",
+                    (version, blob, previous, network),
+                ).rowcount
+            )
+        conn.execute("DELETE FROM cache WHERE name=? AND network=?", (profile, network))
+        if provider:
+            conn.execute("INSERT OR REPLACE INTO providers VALUES (?,?)", (profile, protect(provider)))
+        return True
 
 
 def accounts():
     if not (directory() / "session.sqlite3").exists():
         return []
     with closing(database()) as conn:
-        return [dict(profile=name, role=role, active=bool(active), network=network,
-                     networks=sorted(networks.split(","))) for name, role, active, network, networks in
-                conn.execute("""SELECT p.name,p.role,p.active,p.network,group_concat(s.network)
-                    FROM profiles p JOIN sessions s ON p.name=s.name GROUP BY p.name ORDER BY p.name""")]
+        return [
+            dict(
+                profile=name,
+                role=role,
+                active=bool(active),
+                network=network,
+                networks=sorted(networks.split(",")),
+            )
+            for name, role, active, network, networks in conn.execute("""SELECT p.name,p.role,p.active,p.network,group_concat(s.network)
+                    FROM profiles p JOIN sessions s ON p.name=s.name GROUP BY p.name ORDER BY p.name""")
+        ]
 
 
 def account(profile=None):
@@ -166,20 +227,100 @@ def account(profile=None):
 def use(name, network=None):
     with closing(database()) as conn, conn:
         conn.execute("UPDATE profiles SET active=0 WHERE active=1")
-        if not conn.execute("""UPDATE profiles SET active=1,network=COALESCE(?,network)
+        if not conn.execute(
+            """UPDATE profiles SET active=1,network=COALESCE(?,network)
                 WHERE name=? AND (? IS NULL OR EXISTS(SELECT 1 FROM sessions WHERE name=? AND network=?))""",
-                (network, name, network, name, network)).rowcount:
+            (network, name, network, name, network),
+        ).rowcount:
             raise CampusError("PROFILE_NOT_FOUND", "没有该别名或指定网络的登录会话。", 3)
         selected = conn.execute("SELECT network FROM profiles WHERE name=?", (name,)).fetchone()[0]
     return dict(profile=name, active=True, network=selected)
 
 
-def logout(profile=None, network=None):
+def provider(profile):
+    with closing(database()) as db:
+        row = db.execute("SELECT config FROM providers WHERE name=?", (profile,)).fetchone()
+        return unprotect(row[0]) if row else None
+
+
+def pause(profile):
+    config = provider(profile)
+    if config:
+        with closing(database()) as db, db:
+            db.execute(
+                "UPDATE providers SET config=? WHERE name=?", (protect(dict(config, paused=True)), profile)
+            )
+
+
+def forget(profile):
+    from .credentials import remove
+
+    config = provider(profile)
+    try:
+        remove(config)
+    except CampusError:
+        pause(profile)
+        raise
+    with closing(database()) as db, db:
+        db.execute("DELETE FROM providers WHERE name=?", (profile,))
+
+
+def cached(profile, network, version, key, ttl, loader, args):
+    if not getattr(args, "refresh", False):
+        with closing(database()) as db:
+            row = db.execute(
+                """SELECT c.stamp,c.value FROM cache c JOIN sessions s USING(name,network)
+                                WHERE c.name=? AND c.network=? AND c.key=? AND s.version=?""",
+                (profile, network, key, version),
+            ).fetchone()
+        if row and 0 <= time.time() - row[0] < ttl:
+            args.cache_only = getattr(args, "cache_only", True)
+            args.cache_age = max(getattr(args, "cache_age", 0), int(time.time() - row[0]))
+            return unprotect(row[1])
+    args.cache_only = False
+    result = loader()
+    with closing(database()) as db, db:
+        db.execute(
+            """INSERT OR REPLACE INTO cache SELECT name,network,?,?,? FROM sessions
+                      WHERE name=? AND network=? AND version=?""",
+            (key, time.time(), protect(result), profile, network, version),
+        )
+    return result
+
+
+def logout(profile=None, network=None, service=None):
     if profile is None:
         profile = (account() or {}).get("profile")
     if profile is None or not (directory() / "session.sqlite3").exists():
         return
-    with login_lock(profile), closing(database()) as conn, conn:
+    with login_lock(profile):
+        if service:
+            from .session_state import drop
+
+            saved = read(profile=profile, network=network)
+            if saved:
+                version, role, data = saved
+                if not save(role, drop(data, service), previous=version):
+                    raise CampusError("SESSION_CHANGED", "会话已变更，请重新核验。", 3)
+                with closing(database()) as db, db:
+                    db.execute(
+                        "DELETE FROM cache WHERE name=? AND network=?", (profile, data.get("network", "direct"))
+                    )
+            return
+        if network is None or (account(profile) or {}).get("networks") == [network]:
+            try:
+                forget(profile)
+            except CampusError:
+                _delete(profile, network)
+                raise CampusError(
+                    "KEYRING_UNAVAILABLE", "本地会话已退出，系统钥匙串中的 xjtu-agent-cli 凭据未能删除。", 6
+                ) from None
+        _delete(profile, network)
+
+
+def _delete(profile, network):
+    with closing(database()) as conn, conn:
+        conn.execute("DELETE FROM cache WHERE name=? AND (? IS NULL OR network=?)", (profile, network, network))
         if network is not None:
             conn.execute("DELETE FROM sessions WHERE name=? AND network=?", (profile, network))
             remaining = conn.execute("SELECT network FROM sessions WHERE name=?", (profile,)).fetchone()
@@ -187,3 +328,43 @@ def logout(profile=None, network=None):
                 conn.execute("UPDATE profiles SET network=? WHERE name=?", (remaining[0], profile))
                 return
         conn.execute("DELETE FROM profiles WHERE name=?", (profile,))
+
+
+def touch(version, site, stamp):
+    """Read-only checks must not invalidate other readers' session versions."""
+    with closing(database()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT payload FROM sessions WHERE version=?", (version,)).fetchone()
+        if row:
+            data = _decode(row[0])
+            data.setdefault("checked", {})[site] = stamp
+            db.execute("UPDATE sessions SET payload=? WHERE version=?", (protect(data), version))
+
+
+def flush_cache(profile, network):
+    with closing(database()) as db, db:
+        db.execute("DELETE FROM cache WHERE name=? AND network=?", (profile, network))
+
+
+def preview_guard(profile, network, identity, detail, data, submit):
+    """Persist only a short-lived digest, consumed atomically before submission."""
+    from hashlib import sha256
+
+    raw = json.dumps([identity, detail, data], ensure_ascii=True, sort_keys=True).encode()
+    digest = sha256(raw).digest()
+    key = "preview:" + str(data["id"])
+    with closing(database()) as db, db:
+        if not submit:
+            db.execute(
+                "INSERT OR REPLACE INTO cache VALUES(?,?,?,?,?)", (profile, network, key, time.time(), digest)
+            )
+            return
+        db.execute("BEGIN IMMEDIATE")
+        record = db.execute(
+            "SELECT stamp,value FROM cache WHERE name=? AND network=? AND key=?", (profile, network, key)
+        ).fetchone()
+        db.execute("DELETE FROM cache WHERE name=? AND network=? AND key=?", (profile, network, key))
+    if not record or record[1] != digest or not 0 <= time.time() - record[0] <= 600:
+        raise CampusError(
+            "PREVIEW_CHANGED", "缺少有效预览或答卷已变化，请重新运行 evaluations preview 核对。", 3
+        )
