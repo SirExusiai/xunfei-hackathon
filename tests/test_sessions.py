@@ -55,6 +55,77 @@ class Sessions(ExtensionCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM profiles").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT payload FROM profiles WHERE name='A'").fetchone()[0], b"invalid")
 
+    def test_v3_upgrade_isolates_mismatched_and_unreadable_sessions(self):
+        store.directory().mkdir(mode=0o700)
+        records = [
+            ("A", "direct", "a", store.protect(dict(network="direct", sites=["attendance"]))),
+            ("A", "webvpn", "b", store.protect(dict(network="direct", sites=["gateway"]))),
+            ("B", "direct", "c", b"corrupt"),
+        ]
+        with closing(sqlite3.connect(store.directory() / "session.sqlite3")) as db, db:
+            store._migrate(db)
+            db.execute("INSERT INTO profiles VALUES ('A','undergrad',1,'direct'), ('B','undergrad',0,'direct')")
+            db.executemany("INSERT INTO sessions VALUES (?,?,?,?)", records)
+
+        with patch.object(store, "_decode", side_effect=AssertionError("migration decoded a session")):
+            with closing(store.database()) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(db.execute("SELECT * FROM sessions ORDER BY version").fetchall(), records)
+        self.assertEqual(self.invoke(["status"])["data"]["network"], "direct")
+        summary = self.invoke("auth status --all".split())
+        self.assertFalse(summary["meta"]["complete"])
+        self.assertEqual(summary["meta"]["failed_sources"], [dict(source="webvpn", code="STATE_ERROR")])
+        rows = {(row["network"], row["service"]): row for row in summary["data"]}
+        self.assertEqual(rows["direct", "attendance"]["session"], "saved")
+        self.assertEqual(rows["webvpn", "gateway"]["session"], "invalid")
+        self.assertIsNone(rows["webvpn", "gateway"]["verified"])
+        self.assertTrue(self.invoke("auth status --all --network direct".split())["meta"]["complete"])
+        for cmd in ("auth use A --network webvpn", "auth use B"):
+            self.assertEqual(self.invoke(cmd.split(), 6)["error"]["code"], "STATE_ERROR")
+            self.assertEqual(store.account()["profile"], "A")
+            self.assertEqual(store.account()["network"], "direct")
+        with patch.object(auth, "authorize", side_effect=AssertionError), patch("socket.socket.connect", side_effect=AssertionError):
+            failed = self.invoke("auth login --profile A --force --network direct --qr".split(), 6)
+            self.assertEqual(failed["error"]["code"], "STATE_ERROR")
+        with patch.object(live.LiveCampus, "schedule", return_value=[]) as query:
+            self.assertEqual(self.invoke(["schedule", "week"])["data"], [])
+            for flags in (["--network", "webvpn"], ["--profile", "B"]):
+                self.assertEqual(self.invoke([*flags, "auth", "status", "--all"], 6)["error"]["code"], "STATE_ERROR")
+                reply = self.invoke([*flags, "schedule", "week"], 6)
+                self.assertEqual(reply["error"]["code"], "STATE_ERROR")
+            query.assert_called_once()
+        with self.assertRaises(CampusError):
+            store.touch("b", "gateway", 42)
+        with closing(store.database()) as db:
+            # 正常查询可能刷新直连版本，另两份记录应保持原样。
+            rows = db.execute("SELECT * FROM sessions WHERE name='B' OR network='webvpn' ORDER BY version")
+            self.assertEqual(rows.fetchall(), records[1:])
+
+    def test_incomplete_v3_schema_is_not_promoted(self):
+        store.directory().mkdir(mode=0o700)
+        path = store.directory() / "session.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            store._migrate(db)
+            db.execute("ALTER TABLE sessions RENAME COLUMN payload TO unknown")
+        self.assertEqual(self.invoke(["status"], 6)["error"]["code"], "STATE_ERROR")
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='leases'").fetchone())
+
+    def test_one_lookup_pins_the_selected_account(self):
+        self.save("direct", ["attendance"], profile="B")
+        self.save("direct", ["attendance"], profile="A")
+        with patch.object(store, "accounts", side_effect=AssertionError), \
+                patch.object(store, "database", wraps=store.database) as opened, \
+                patch.object(live, "run", return_value=[]) as run:
+            self.invoke("schedule week".split())
+            self.assertEqual(opened.call_count, 1)
+            self.assertEqual(run.call_args.args[1].profile, "A")
+            self.assertEqual(run.call_args.args[2][0], store.read(profile="A")[0])
+        self.invoke("auth logout --profile A".split())
+        self.assertEqual(self.invoke("schedule week".split(), 3)["error"]["code"], "AUTH_REQUIRED")
+        self.assertIsNotNone(store.read(profile="B"))
+
     def test_selective_use_logout_and_stale_refresh(self):
         self.save("direct")
         direct = store.read()

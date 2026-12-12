@@ -1,4 +1,6 @@
 include demo/run.py
 include demo/example.md
 include CONTRIBUTING.md
+include scripts/generate_command_index.py
+recursive-include release_tools *.py *.md
 recursive-include tests *.py

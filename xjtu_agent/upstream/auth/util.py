@@ -1,19 +1,25 @@
 # Adapted from XJTUToolBox, 2026-12-11. See THIRD_PARTY.md (GPL-3.0).
+# 2026-12-13: defer loading browser data until a session needs a new user agent.
+from functools import lru_cache
 import hashlib
 import platform
 import time
 import uuid
 
 import requests
-from fake_useragent import UserAgent
 
 
 def get_timestamp() -> int:
     return int(round(time.time() * 1000))
 
 
-# 内部使用的对象，只获取桌面浏览器类型的 ua
-_ua = UserAgent(platforms=['desktop'])
+@lru_cache(maxsize=3)
+def _user_agents(os_name=None):
+    from fake_useragent import UserAgent
+
+    if not os_name:
+        return UserAgent(platforms=['desktop'])
+    return UserAgent(os=[os_name], browsers=['Chrome', 'Firefox', 'Edge'])
 
 
 def get_session(fit_system=False) -> requests.Session:
@@ -29,7 +35,7 @@ def get_session(fit_system=False) -> requests.Session:
     if fit_system:
         ua_data = generate_user_agent()
     else:
-        ua_data = _ua.random
+        ua_data = _user_agents().random
     session.headers.update({"User-Agent": ua_data})
     return session
 
@@ -108,9 +114,7 @@ def generate_user_agent() -> str:
     根据当前的操作系统，随机生成一个该系统上浏览器的 UA
     """
     os_name = platform.system()
-    if not os_name:
-        return _ua.random
-    elif os_name == 'Darwin':
+    if os_name == 'Darwin':
         os_name = "Mac OS X"
 
-    return UserAgent(os=[os_name], browsers=['Chrome', 'Firefox', 'Edge']).random
+    return _user_agents(os_name).random

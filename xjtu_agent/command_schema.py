@@ -30,7 +30,7 @@ RULES = {
     "homework_submit": [
         dict(kind="requires_one", option="--file", options=["--confirm", "--preview"]),
         dict(kind="requires", option="--preview", requires=["--file"]),
-        dict(kind="requires", option="--confirm", requires=["--file"]),
+        dict(kind="requires", option="--confirm", requires=["--file", "--preview-id"]),
     ],
     "evaluate": [dict(kind="prerequisite", command="evaluations preview", expires_in_seconds=PREVIEW_TTL)],
 }

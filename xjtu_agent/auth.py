@@ -463,18 +463,15 @@ def verify_library_gateway(session, profile):
         session.gateway_login = False
 
 
-DIRECT_ONLY = {"card", "fitness", "venue"}
-
-
 def _select_login_network(args, account):
     if args.network is None:
-        if args.service in DIRECT_ONLY:
+        if args.service in state.DIRECT_ONLY:
             args.network = "direct"
         elif args.service != "library":
             args.network = account.get("network", "direct")
         elif args.qr or account.get("network") == "webvpn":
             args.network = "webvpn"
-    if args.network == "webvpn" and args.service in DIRECT_ONLY:
+    if args.network == "webvpn" and args.service in state.DIRECT_ONLY:
         raise unavailable("此站点在上游仅支持直连。")
     if args.service == "library" and args.network != "webvpn":
         if can_reach_campus_network():
@@ -566,6 +563,9 @@ def validate_identity(profile, role, session):
 
 
 def _new_login(args):
+    # 新登录完成前必须核对同一别名的另一份会话。如果它不可读，不浪费一次校方认证。
+    other = "webvpn" if args.network == "direct" else "direct"
+    store.read(profile=args.profile, network=other)
     path = args.env_file
     if not args.qr and not path and not args.pair and not args.gui:
         require_terminal()

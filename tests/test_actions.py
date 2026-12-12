@@ -49,10 +49,13 @@ class DemoActions(ExtensionCase):
         self.assertEqual(self.demo("lms assignments submit 201")["data"]["status"], "requires_user_action")
         args = ["--file", str(source)]
         self.demo("lms assignments submit 201", *args, code=2)
-        self.demo("lms assignments submit 201", *args, "--confirm")
+        self.demo("lms assignments submit 201", *args, "--confirm", code=2)
+        receipt = self.demo("lms assignments submit 201", *args, "--preview")["meta"]["action"]
+        args += ["--confirm", "--preview-id", receipt["preview_id"]]
+        self.demo("lms assignments submit 201", *args)
         self.assertEqual(self.demo("lms assignments show 201")["data"]["status"], "submitted")
         self.assertNotIn(201, [r["id"] for r in self.demo("lms assignments list --pending")["data"]])
-        self.demo("lms assignments submit 201", *args, "--confirm", code=2)
+        self.demo("lms assignments submit 201", *args, code=2)
 
     def test_archive_contents_and_no_partial_output(self):
         out = self.root / "course.zip"
@@ -342,12 +345,23 @@ class LiveActions(ExtensionCase):
         args = "lms assignments submit 201".split()
         page = self.invoke(args)["data"]
         self.assertIn("/course/102/learning-activity#/201", page["url"])
+        path = self.root / "report.txt"
+        path.write_text("fixture", encoding="utf-8")
+        args.extend(["--file", str(path)])
+
+        def confirm():
+            preview = self.invoke([*args, "--preview"])["meta"]["action"]
+            return [*args, "--confirm", "--preview-id", preview["preview_id"]]
+
         with patch("xjtu_agent.submission.submit_files") as form:
-            self.assertEqual(self.invoke([*args, "--file", "report.txt", "--confirm"], 4)["error"]["code"], "ACTION_UNVERIFIED")
+            self.assertEqual(self.invoke([*args, "--confirm"], 2)["error"]["code"], "CONFIRMATION_REQUIRED")
+            form.assert_not_called()
+            self.assertEqual(self.invoke(confirm(), 4)["error"]["code"], "ACTION_UNVERIFIED")
             form.assert_called_once()
             form.side_effect = lambda *unused: count.__setitem__(0, 1)
-            self.assertEqual(self.invoke([*args, "--file", "report.txt", "--confirm"])["data"]["status"], "submitted")
-            self.invoke([*args, "--file", "report.txt", "--confirm"], 2)
+            command = confirm()
+            self.assertEqual(self.invoke(command)["data"]["status"], "submitted")
+            self.invoke(command, 2)
             self.assertEqual(form.call_count, 2)
 
     def test_venue_booking_notice_in_title_does_not_trigger_login(self):

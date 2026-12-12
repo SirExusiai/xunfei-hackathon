@@ -6,16 +6,14 @@ import io
 import json
 import os
 import re
-from dataclasses import asdict
 import sqlite3
 import sys
 
 from . import __version__, store, action_cli, actions, dashboard, discovery
+from .command_schema import LOCAL
 from .core import CampusError, clock, invalid, parse_date, unavailable
-from .mock import MockCampus
-from .exports import export_rooms
+from .session_state import DIRECT_ONLY, service_for
 from .upstream.library.floors import CAMPUS_FLOORS
-from .upstream.score_statistics import calculate_score_statistics
 
 
 class Parser(argparse.ArgumentParser):
@@ -204,6 +202,8 @@ def prepare(args, today):
     for name in (args.profile, getattr(args, "name", None)):
         if name is not None and not re.fullmatch(r"[\w-]{1,48}", name):
             raise invalid("别名限 1–48 个字、字母、数字、下划线或连字符。")
+    if op == "use" and args.profile and args.profile != args.name:
+        raise invalid("auth use 的目标别名与 --profile 不一致，请只指定一个账号。")
     if op == "assignments":
         args.failed_courses = []
         args.due_from = parse_date(args.due_from).isoformat() if getattr(args, "due_from", None) else None
@@ -264,6 +264,9 @@ def prepare(args, today):
 
 
 def dispatch(args, mock, today):
+    if mock:
+        from .mock import MockCampus
+
     op = args.operation
     prepare(args, today)
     if op in action_cli.WRITES_AND_HANDOFFS | {"preview"}:
@@ -323,7 +326,7 @@ def dispatch(args, mock, today):
         networks = ["direct"] if mock else record.get("networks", [])
         if op == "auth_status" and getattr(args, "all", False):
             args.provider_name = "local"
-            return dashboard.site_status(record, args.network, mock)
+            return dashboard.site_status(record, args, mock)
         network = args.network or ("direct" if mock else record.get("network"))
         data = dict(session="demo" if mock else "saved" if network in networks else "absent",
                     role="undergrad" if mock else record.get("role"), verified=False,
@@ -368,22 +371,26 @@ def dispatch(args, mock, today):
         return dict(session="absent", role=None, verified=False, network=args.network)
     else:
         public = op == "calendar" or (op == "classrooms" and args.source == "public")
-        if not public and args.profile is None:
+        if op == "login" and args.profile is None:
             args.profile = (store.account() or {}).get("profile")
-        saved = None if op == "login" or public or not args.profile else store.read(profile=args.profile, network=args.network)
+        saved = None
+        if op != "login" and not public:
+            args.profile, saved = store.selected_session(args.profile, args.network)
+            if not saved and store.wait_for_login(args.profile or "default"):
+                args.profile, saved = store.selected_session(args.profile or "default", args.network)
         if op != "login" and not public and not saved:
-            store.wait_for_login(args.profile or "default")
-            if not args.profile:
-                args.profile = (store.account() or {}).get("profile")
-            if args.profile:
-                saved = store.read(profile=args.profile, network=args.network)
-        if op != "login" and not public and not saved:
+            service = service_for(op, args)
+            if service in DIRECT_ONLY and args.network == "webvpn":
+                raise unavailable("此站点仅支持直连，请使用 --network direct。")
             option = f" --profile={args.profile}" if args.profile else ""
-            if args.network:
-                option += f" --network {args.network}"
-            if getattr(args, "service", None) == "library":
+            if service in DIRECT_ONLY:
+                args.selected_network = "direct"
+            network = getattr(args, "selected_network", None) or args.network
+            if network:
+                option += f" --network {network}"
+            if service == "library":
                 raise CampusError("AUTH_REQUIRED", f"请运行 xjtu auth login{option} --service library。校外需登录 WebVPN。", 3)
-            raise CampusError("AUTH_REQUIRED", f"请先在个人终端运行 xjtu auth login{option}。", 3)
+            raise CampusError("AUTH_REQUIRED", f"请本人在个人终端运行 xjtu auth login --service {service}{option}。", 3)
         from .live import run
         result = run("grades" if op == "grade_summary" else op, args, saved)
         if op == "check":
@@ -395,6 +402,9 @@ def dispatch(args, mock, today):
         from .adjustments import apply
         result = apply(result, args.changes_file, args.start, args.end)
     if op == "grade_summary":
+        from dataclasses import asdict
+        from .upstream.score_statistics import calculate_score_statistics
+
         if args.course:
             names = set(args.course)
             if names.difference(r["course"] for r in result):
@@ -404,6 +414,8 @@ def dispatch(args, mock, today):
         return asdict(summary) if summary else dict(total_credit=0.0, weighted_gpa=None, weighted_average=None,
                                                     incomplete_count=len(result), course_count=0)
     if op == "classrooms" and args.export_svg:
+        from .exports import export_rooms
+
         args.exported = export_rooms(result, args)
     if op == "assignments":
         if args.due_from or args.due_to:
@@ -497,6 +509,8 @@ def human(data):
         return "\n".join(lines) or "没有符合条件的记录。"
     rows = data if isinstance(data, list) else [data]
     def display(key, value, row):
+        if key == "session" and value == "invalid":
+            return "记录异常"
         if key == "verified" and value is None:
             return "未检查"
         if key == "status" and "teacher" in row and value == "pending":
@@ -533,25 +547,47 @@ def card_login_error(args, error):
                        f"请本人在交互终端运行 {command}，按提示完成统一身份认证。", error.exit_code)
 
 
+def auth_status_args(args, code):
+    """仅对业务认证错误建议一次离线检查，不在这里发起登录或调用其他命令。"""
+    if (not args or args.operation in LOCAL or args.operation == "refresh"
+            or code not in {"AUTH_REQUIRED", "AUTH_EXPIRED", "WEBVPN_REQUIRED"}):
+        return None
+    status = ["auth", "status", "--json"]
+    if args.profile:
+        status.append(f"--profile={args.profile}")
+    network = "webvpn" if code == "WEBVPN_REQUIRED" else getattr(args, "selected_network", None) or args.network
+    if network:
+        status.append(f"--network={network}")
+    return status
+
+
+def _scope_options(tokens):
+    """任意层级均允许指定账号和网络，但不能用后面的参数覆盖目标。"""
+    scope, remaining = {}, []
+    it = iter(tokens)
+    for token in it:
+        if token == "--":
+            remaining.extend([token, *it])
+            break
+        key, equals, value = token.partition("=")
+        if key not in ("--network", "--profile"):
+            remaining.append(token)
+            continue
+        if not equals:
+            value = next(it, "")
+            if value.startswith("-"):
+                raise invalid(f"{key} 缺少参数值。以连字符开头的别名请用 --profile=别名。")
+        if key in scope and scope[key] != value:
+            raise invalid(f"{key} 出现了不同的值，请只指定一个目标。")
+        scope[key] = value
+    return [f"{key}={value}" for key, value in scope.items()] + remaining
+
+
 def main(argv=None):
     tokens = list(sys.argv[1:] if argv is None else argv)
     structured = "--json" in tokens
     mock = "--mock" in tokens or os.environ.get("XJTU_MOCK") == "1"
     tokens = [token for token in tokens if token not in {"--json", "--mock"}]
-    # Global profile/network options work at any command depth.
-    options, remaining = [], []
-    it = iter(tokens)
-    for token in it:
-        if token == "--":
-            remaining.extend([token,*it])
-            break
-        if token.split("=",1)[0] in ("--network","--profile"):
-            options.append(token)
-            if "=" not in token:
-                options.append(next(it,""))
-        else:
-            remaining.append(token)
-    tokens = options + remaining
     code = 0
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -559,6 +595,7 @@ def main(argv=None):
         sys.stderr.reconfigure(encoding="utf-8")
     args = None
     try:
+        tokens = _scope_options(tokens)
         captured = io.StringIO()
         try:
             with redirect_stdout(captured):
@@ -588,7 +625,8 @@ def main(argv=None):
                 reply["meta"][key] = getattr(args,key)
         if getattr(args, "unmapped_courses", 0):
             reply["meta"]["next_step"] = "部分课程学期未知，请用 xjtu lms courses 和 xjtu lms assignments list 不限学期补查。"
-        if args and args.operation in {"agenda", "today", "todo", "study_space", "courses", "assignments", "poll", "watch"}:
+        if args and (args.operation in {"agenda", "today", "todo", "study_space", "courses", "assignments", "poll", "watch"}
+                     or (args.operation == "auth_status" and args.all)):
             incomplete = any(reply["meta"].get(k) for k in ("failed_sources", "failed_courses", "unmapped_courses"))
             reply["meta"]["complete"] = not (incomplete or isinstance(data, dict) and data.get("errors"))
         if args and hasattr(args,"provider_name") and (not mock or args.operation == "schema"):
@@ -606,6 +644,10 @@ def main(argv=None):
             if hasattr(args, "exported"):
                 reply["meta"]["export"] = args.exported
         if structured:
+            # 版本随成功的业务结果带回。无需 Agent 单独启动 --version 进程。
+            if (not mock and args and args.operation not in LOCAL and args.operation != "refresh"
+                    and not receipt and reply["meta"].get("complete", True) and store.version_check_due()):
+                reply["meta"]["cli_version"] = __version__
             try:
                 rendered = json.dumps(reply, ensure_ascii=False, allow_nan=False)
             except (ValueError, TypeError):
@@ -631,6 +673,9 @@ def main(argv=None):
     if code:
         error = reply["error"]
         actions.normalize_error(args, error)
+        if not mock and (status := auth_status_args(args, error["code"])):
+            error["auth_status_args"] = status
+            error["auth_service"] = service_for(args.operation, args)
         if receipt := actions.receipt(args, mock, error=error["code"]):
             error["action"] = receipt
     if structured:

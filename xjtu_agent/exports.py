@@ -1,8 +1,6 @@
 """写入用户明确指定的新文件。"""
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from xml.etree import ElementTree as ET
 
 from .core import CampusError
 
@@ -18,6 +16,8 @@ def publish_new(temp, path):
 
 
 def save_file(destination, chunks, *, expected_size=None, max_bytes=None):
+    from tempfile import NamedTemporaryFile
+
     path = Path(destination)
     temp = None
     try:
@@ -42,6 +42,8 @@ def save_file(destination, chunks, *, expected_size=None, max_bytes=None):
 
 
 def export_rooms(rows, args):
+    from xml.etree import ElementTree as ET
+
     root = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", width="820", height=str(84 + len(rows) * 28))
     ET.SubElement(root, "rect", width="100%", height="100%", fill="white")
     lines = [f"{args.date}　{args.campus}　第 {args.section}–{args.end_section} 节",

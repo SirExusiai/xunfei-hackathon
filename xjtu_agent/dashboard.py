@@ -1,17 +1,12 @@
 """Read-only compositions. Keep successful sources when a different one fails."""
 
-import calendar
 from collections import Counter, defaultdict
 from datetime import timedelta, datetime, timezone
-from hashlib import sha256
-import importlib.util
-import platform
 from types import SimpleNamespace
 
 from . import __version__, discovery, store
 from .session_state import HOSTS
 from .core import clock, CampusError, invalid, parse_date, CST
-from .exports import save_file
 from .upstream.library.floors import CAMPUS_FLOORS
 
 OPERATIONS = {"agenda", "today", "todo", "card_summary", "attendance_summary", "study_space", "doctor"}
@@ -19,7 +14,8 @@ CAMPUSES = {"兴庆校区": "east", "雁塔校区": "west", "创新港校区": "
 
 
 def register(sub, top, card, library, attendance):
-    sub(top, "doctor", "离线检查依赖、显示环境及本地登录状态", "doctor")
+    doctor = sub(top, "doctor", "离线检查依赖、显示环境及本地登录状态", "doctor")
+    doctor.add_argument("--browser", action="store_true", help="仅用虚构文件和离线表单检查作业上传组件，不读取会话")
     for op, label in [
         ("agenda", "统一日程与冲突"),
         ("today", "今日安排与近期截止"),
@@ -50,6 +46,9 @@ def register(sub, top, card, library, attendance):
 
 
 def export(path, events):
+    from hashlib import sha256
+    from .exports import save_file
+
     def escape(value):
         return (
             str(value)
@@ -114,6 +113,8 @@ def paged(call, op, start, end):
 
 
 def card_summary(args, today, call):
+    import calendar
+
     first = parse_date((args.month or today.strftime("%Y-%m")) + "-01")
     last = min(today, first.replace(day=calendar.monthrange(first.year, first.month)[1]))
     if first > last:
@@ -267,16 +268,24 @@ def agenda(args, today, mock, call, attempt, errors):
     return result
 
 
-def site_status(record, network, mock):
+def site_status(record, args, mock):
     """Read local metadata only. A saved ticket is not proof of current validity."""
     rows = []
-    for net in ([network] if network else ["direct", "webvpn"]):
+    errors = {}
+    readable = False
+    for net in ([args.network] if args.network else ["direct", "webvpn"]):
         data = {}
         if mock and net == "direct":
             data = {"sites": list(HOSTS)}
         elif not mock and net in record.get("networks", []):
-            saved = store.read(profile=record["profile"], network=net)
-            data = saved[2] if saved else {}
+            try:
+                saved = store.read(profile=record["profile"], network=net)
+            except store.SessionRecordError as exc:
+                errors[net] = exc
+            else:
+                if saved:
+                    readable = True
+                    data = saved[2]
         # 网关是 WebVPN 的独立会话，不属于业务站点的 Cookie 域表。
         for site in (("gateway", *HOSTS) if net == "webvpn" else HOSTS):
             if net == "webvpn" and site in ("card", "fitness", "venue"):
@@ -284,13 +293,20 @@ def site_status(record, network, mock):
             state = "blocked" if site in data.get("blocked", []) else (
                 "saved" if site in data.get("sites", []) else "absent"
             )
-            rows.append(dict(service=site, network=net, session=state,
+            rows.append(dict(service=site, network=net, session="invalid" if net in errors else state,
                              checked=data.get("checked", {}).get(site), verified=None))
+    if errors:
+        if not readable:
+            raise next(iter(errors.values()))
+        args.failed_sources = [dict(source=net, code=exc.code) for net, exc in errors.items()]
     return rows
 
 
 def run(args, mock, today, dispatch):
     op = args.operation
+    if op == "doctor" and getattr(args, "browser", False):
+        from .submission import check_browser
+        return check_browser()
     errors = []
     if not mock and not args.profile:
         args.profile = (store.account() or {}).get("profile")
@@ -315,6 +331,8 @@ def run(args, mock, today, dispatch):
             return []
 
     if op == "doctor":
+        import importlib.util
+        import platform
         from .qr_popup import diagnose
 
         display = "mock" if mock else diagnose()

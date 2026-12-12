@@ -1,6 +1,5 @@
 """面向 Agent 的办理与通知子命令。"""
 import re
-import webbrowser
 
 from .core import CampusError, invalid, parse_date
 
@@ -126,6 +125,8 @@ def validate(args, today):
             raise invalid("--dry-run 不使用 --resume。")
     if op == "homework_submit" and not args.file and (args.preview or args.preview_id is not None or args.confirm):
         raise invalid("作业预览和确认仅用于 --file 提交。页面办理请省略确认参数。")
+    if op == "homework_submit" and args.file and args.confirm and not args.preview_id:
+        raise CampusError("CONFIRMATION_REQUIRED", "请先预览作业文件，核对并确认后传入 --confirm 和本次 --preview-id。", 2)
     if op in DIRECT_WRITES or (op == "homework_submit" and args.file):
         if args.preview_id is not None and (not args.confirm or not re.fullmatch("[0-9a-f]{32}", args.preview_id)):
             raise invalid("请将预览返回的 --preview-id 与 --confirm 一起使用。")
@@ -151,6 +152,8 @@ def validate(args, today):
 
 def portal(data, args, mock):
     if getattr(args, "open", False) and not mock:
+        import webbrowser
+
         if not webbrowser.open(data["url"], new=2):
             raise CampusError("BROWSER_ERROR", "无法启动浏览器，省略 --open 可获取官网地址。", 6)
     return data

@@ -1,5 +1,4 @@
 """Shared preview, confirmation and receipt protocol for campus operations."""
-import hashlib
 from pathlib import Path
 import re
 
@@ -39,6 +38,8 @@ def is_preview(args):
 
 
 def file_info(path):
+    import hashlib
+
     path = Path(path)
     if not path.is_file():
         raise invalid("所选作业文件不存在或不是常规文件。")

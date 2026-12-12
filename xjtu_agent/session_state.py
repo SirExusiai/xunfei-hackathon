@@ -13,6 +13,32 @@ HOSTS = {
     "library": ("rg.lib",),
 }
 FIELDS = {"attendance": "attendance_token", "card": "card_token", "fitness": "fitness_referer"}
+DIRECT_ONLY = {"card", "fitness", "venue"}
+
+
+def service_for(operation, args):
+    """业务请求和未登录提示共用同一份站点路由，无需先加载网络依赖。"""
+    if operation == "check":
+        return args.service
+    if operation in {"assignments", "courses", "assignment", "attachment", "replays", "tracks",
+                     "recording", "archive", "homework_submit"}:
+        return "lms"
+    if operation in {"attendance", "terms", "records", "attendance_summary"} or (
+        operation == "schedule" and args.source == "attendance"
+    ):
+        return "attendance"
+    if operation in {"balance", "transactions", "recharge", "card_summary"}:
+        return "card"
+    if operation in {"years", "fitness_scores"}:
+        return "fitness"
+    if operation in {"availability", "areas", "seats", "booking", "reserve", "cancel_seat",
+                     "library_manage", "campus", "set_campus", "layout"}:
+        return "library"
+    if operation in {"evaluations", "evaluate", "preview"}:
+        return "qms"
+    if operation in {"venues", "slots", "orders", "venue_book", "venue_pay", "venue_cancel"}:
+        return "venue"
+    return "academic"
 
 
 def scope(cookie):
