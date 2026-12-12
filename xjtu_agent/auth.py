@@ -4,6 +4,7 @@ from http.cookiejar import Cookie
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -12,7 +13,7 @@ import requests
 from . import store
 from .core import CampusError, expired, unavailable
 from .upstream.attendance.attendance import Attendance, AttendanceNewLogin, attendance_domain
-from .upstream.auth.constant import (CAMPUS_CARD_LOGIN_URL, FITNESS_LOGIN_URL, GMIS_LOGIN_URL,
+from .upstream.auth.constant import (ATTENDANCE_WEBVPN_URL, CAMPUS_CARD_LOGIN_URL, FITNESS_LOGIN_URL, GMIS_LOGIN_URL,
                                     JWXT_LOGIN_URL, LMS_LOGIN_URL, LIBRARY_LOGIN_URL,
                                     MOBILE_BROWSER_UA, WEBVPN_LOGIN_URL)
 from .upstream.auth.new_login import LoginState, NewLogin, is_safety_verify_page
@@ -306,8 +307,75 @@ def verify(session, site):
             raise expired()
 
 
+def _probe_campus():
+    """沿用 XJTUToolBox 的校内考勤入口探测，独立请求不带账号会话，不跟随登录跳转。"""
+    try:
+        with requests.get(ATTENDANCE_WEBVPN_URL, allow_redirects=False, timeout=(2, 2)) as response:
+            if response.is_redirect:
+                host = urlsplit(response.headers["Location"]).hostname
+                return not host or host == "xjtu.edu.cn" or host.endswith(".xjtu.edu.cn")
+            return 200 <= response.status_code < 300
+    except (requests.RequestException, ValueError):
+        return False
+
+
+def can_reach_campus_network(timeout=3):
+    # requests 的连接超时不包含 DNS 解析，且可能逐个尝试多个地址。
+    reachable = threading.Event()
+
+    def probe():
+        if _probe_campus():
+            reachable.set()
+
+    worker = threading.Thread(target=probe, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    return reachable.is_set()
+
+
+def library_vpn_command(profile):
+    option = f" --profile={profile}" if profile else ""
+    return f"xjtu auth login{option} --service library --network webvpn --qr"
+
+
+def webvpn_required(profile):
+    return CampusError("WEBVPN_REQUIRED",
+                       "无法确认校园网直连，图书馆服务需要先登录 WebVPN。请在个人终端运行 "
+                       + library_vpn_command(profile) + "。", 3)
+
+
+def ensure_library_access(session, profile):
+    """在访问图书馆或打开办理页前，检查本次连接。只允许当前别名的已验证网关。"""
+    if session.network == "direct":
+        if not can_reach_campus_network():
+            raise webvpn_required(profile)
+        return
+    if session.network != "webvpn" or "gateway" not in session.sites:
+        raise webvpn_required(profile)
+    session.gateway_login = True
+    try:
+        verify(session, "gateway")
+    except CampusError as exc:
+        if exc.code == "AUTH_EXPIRED":
+            raise CampusError("AUTH_EXPIRED", "WebVPN 登录已失效，请在个人终端运行 "
+                              + library_vpn_command(profile) + "。", 3) from None
+        raise
+    except requests.RequestException:
+        raise CampusError("NETWORK_ERROR", "无法核验 WebVPN 网关，请检查网络。尚未访问图书馆。", 4) from None
+    finally:
+        session.gateway_login = False
+
+
 def login(args):
     require_terminal()
+    if args.service == "library" and args.network != "webvpn":
+        if can_reach_campus_network():
+            args.network = "direct"
+        elif args.network == "direct":
+            raise webvpn_required(args.profile)
+        else:
+            args.network = "webvpn"
+            print("未检测到校园网直连，先登录 WebVPN 网关。", file=sys.stderr)
     with Session(args.role, {"network": args.network}) as session:
         if args.network == "webvpn":
             if args.service in {"card", "fitness", "venue"}:
@@ -318,7 +386,11 @@ def login(args):
                 verify(session, "gateway")
             finally:
                 session.gateway_login = False
-        authorize(session, args.service, interactive=True, captcha=args.captcha, qr=args.qr)
+        if args.service == "library" and args.network == "webvpn" and args.qr:
+            # 图书馆本身不支持扫码，只复用刚完成网关扫码的 CAS 会话。
+            authorize(session, "library")
+        else:
+            authorize(session, args.service, interactive=True, captcha=args.captcha, qr=args.qr)
         verify(session, args.service)
         store.save(args.role, session.snapshot(), profile=args.profile or "default")
     return dict(session="saved", role=args.role, verified=True, service=args.service,

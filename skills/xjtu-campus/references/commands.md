@@ -17,7 +17,9 @@
 | `xjtu lms courses` | 思源学堂课程 id/course |
 | `xjtu lms assignments list` | 已发布作业，含 id/course_id/course/title/due_at/status。可用 --course-id 指定课程。--pending 仅保留已确认未提交的作业 |
 | `xjtu auth accounts`、`xjtu auth use 别名` | 列出本地配置，切换当前账号。推荐用 `xjtu --profile 别名 …` 为连续查询指定账号 |
-| `xjtu auth login --profile 本科 --role undergrad --qr --network webvpn` | 在个人终端完成网关和站点验证。教务、考勤、LMS 支持扫码；图书馆支持 WebVPN 密码登录；校园卡和体测仅直连 |
+| `xjtu auth login --profile 本科 --role undergrad --qr --network webvpn` | 在个人终端完成网关和站点验证。教务、考勤、LMS 支持扫码。校园卡和体测仅直连 |
+| `xjtu auth login --profile 图书馆 --service library --qr` | 本人扫码登录 WebVPN 网关，图书馆复用单点登录。随后用 `xjtu --profile 图书馆 library booking --json` 查询。使用新别名会切换当前账号，原别名的会话仍保留 |
+| `xjtu auth login --service library` | 密码登录时自动检测校园网，校外先登录 WebVPN。已有 WebVPN 配置沿用网关。可显式指定 `--network webvpn`，强制直连 `--network direct` 仍需通过校园网检查 |
 | `xjtu schedule terms`、`xjtu schedule term --term 2026-2027-1` | 从考勤系统发现学期和日期，按所选学期展开课表，省略学期码查当前学期 |
 | `xjtu exams list --term 2026-2027-1`、`xjtu grades list --term 2026-2027-1` | 本科指定学期的考试或成绩；研究生成绩可省略 --term 取已公布数值成绩 |
 | `xjtu grades summary --course 数学 --course 物理` | 输入成绩列表中的课程全名。带学分的行计入总学分，均分与绩点各自按有效数值加权。查看 incomplete_count 了解缺项 |
@@ -44,6 +46,7 @@
 | 0 | 成功。检查记录数、范围、来源 |
 | 2 | INVALID_ARGUMENT，按子命令帮助修正日期、节次、互斥参数 |
 | 3 | PROFILE_NOT_FOUND / AUTH_REQUIRED / AUTH_EXPIRED / AUTH_FAILED / INTERACTION_REQUIRED，转本人终端登录对应站点 |
+| 3 | WEBVPN_REQUIRED，无法确认校园网可达或缺少网关会话。请本人登录 WebVPN，核对别名后重查。图书馆联网命令会先核验网关，`library floors` 和 Mock 离线可用 |
 | 4 | DATA_UNAVAILABLE（如日期快照缺失）/ NETWORK_ERROR / UPSTREAM_ERROR / UPSTREAM_FORMAT，提示站点及失败原因；网络恢复后可重查，只据成功数据回答 |
 | 5 | UNSUPPORTED / ACCESS_DENIED，记录该身份或日期范围的缺口 |
 | 6 | FILE_EXISTS（请另选新文件）/ DEPENDENCY_MISSING / STATE_ERROR，检查真实模式依赖、本地会话权限 |

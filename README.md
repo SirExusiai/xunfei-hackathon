@@ -34,6 +34,13 @@ xjtu schedule today
 
 每级命令均可加 `--help` 查看参数。加 `--json` 可获得机器可读结果。课程编号来自 `xjtu lms courses`。找图书馆座位时，依次用 `library floors`、`library areas --floor 楼层码`、`library seats --area 区域码 --available`。多账号、体测、回放下载及其他用法见[中文命令参考](skills/xjtu-campus/references/commands.md)。
 
+图书馆需要校园网。校外或遇到 `WEBVPN_REQUIRED` 时，用单独的别名扫码登录 WebVPN，再查预约。
+
+```console
+xjtu auth login --profile 图书馆 --service library --qr
+xjtu --profile 图书馆 library booking --json
+```
+
 ## 让 Agent 帮你安排复习
 
 把整个 [xjtu-campus](skills/xjtu-campus) 目录复制到 Agent 的技能目录，然后重新打开会话。

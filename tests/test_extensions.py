@@ -192,6 +192,7 @@ class LiveExtensions(ExtensionCase):
 
     def test_library_fitness_and_card_fields(self):
         data = {
+            urlsplit(auth.ATTENDANCE_WEBVPN_URL).path: "校园网",
             "/qspace": {"sp": {"eastA": "东区"}},
             "/qseat": {"seat": {"A01": 0, "A02": 1}},
             "/my/": '<div class="well"><hr/>东区&nbsp;A01<div class="cta-button"><h3>已入馆</h3></div></div>',
@@ -321,6 +322,34 @@ class LiveExtensions(ExtensionCase):
             self.invoke("auth login --profile 失败 --service lms --network webvpn".split(), 3)
         self.assertEqual(store.read(), saved)
         self.assertIsNone(store.read(profile="失败"))
+
+    def test_library_webvpn_qr_uses_gateway_then_sso(self):
+        gateway = auth.WEBVPN_LOGIN_URL
+        target = auth.vpn_url(auth.LIBRARY_LOGIN_URL)
+        booking = auth.vpn_url("http://rg.lib.xjtu.edu.cn:8086/my/")
+        pages = {gateway: "<html>西安交通大学WebVPN - 资源站点</html>",
+                 target: "<html>图书馆座位</html>", booking: "<p>暂无入馆申请</p>"}
+
+        def respond(req, **opts):
+            self.assertEqual(req.method, "GET")
+            return reply(req, pages[req.url])
+
+        transport = self.transport(respond)
+        login = "auth login --profile 图书馆 --service library --qr".split()
+        self.assertEqual(self.invoke([*login, "--network", "direct"], 5)["error"]["code"], "UNSUPPORTED")
+        transport.assert_not_called()
+        with patch.object(auth, "require_terminal"), patch.object(auth, "authorize", wraps=auth.authorize) as grant:
+            self.invoke(login)
+            self.assertEqual([c.args[1] for c in grant.call_args_list], ["gateway", "library"])
+            self.assertTrue(grant.call_args_list[0].kwargs["qr"])
+            self.assertEqual(grant.call_args_list[1].kwargs, {})
+            self.assertEqual(store.read(profile="图书馆")[2]["sites"], ["gateway", "library"])
+            self.assertIsNone(self.invoke("--profile 图书馆 library booking".split())["data"])
+            # 重新登录时沿用别名的网络设置。站点未通过核验时保留此前的会话。
+            saved = store.read(profile="图书馆")
+            pages[target] = "<html>维护中</html>"
+            self.assertEqual(self.invoke(login[:-1], 3)["error"]["code"], "AUTH_EXPIRED")
+            self.assertEqual(store.read(profile="图书馆"), saved)
 
     def test_card_and_fitness_bootstrap(self):
         from xjtu_agent.upstream.fitness.launch import FitnessLaunch

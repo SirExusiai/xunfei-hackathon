@@ -113,6 +113,9 @@ class DemoActions(ExtensionCase):
 @unittest.skipUnless(LIVE, "需要真实适配器依赖")
 class LiveActions(ExtensionCase):
     def login(self, site):
+        if site == "library":
+            # 业务回放只模拟站点协议，校内外路由由 test_library_access 单独覆盖。
+            self.enterContext(patch.object(auth, "can_reach_campus_network", return_value=True))
         with auth.Session("undergrad", {"sites": [site], "ua": "fixture"}) as session:
             store.save("undergrad", session.snapshot())
 
@@ -133,14 +136,136 @@ class LiveActions(ExtensionCase):
                 self.assertEqual(parse_qs(url.query), {"cancel": ["1"], "ri": ["77"]})
                 seat["current"] = None
             if seat["current"]:
-                return reply(req, """<div class="well"><hr>阅览区&nbsp;A01
+                return reply(req, """<div class="row well"><hr>阅览区&nbsp;A01
                     <a onclick="showConfirmModal('确认', 'cancel', '77')">取消</a></div>""")
-            return reply(req, "<div>维护</div>" if seat["bad_page"] else "<div>暂无预约</div>")
+            return reply(req, "<div>维护</div>" if seat["bad_page"] else "<center><p>暂无入馆申请</p></center>")
         self.transport(respond)
         self.assertEqual(self.invoke("library reserve --area east1 --seat A01 --confirm".split())["data"]["area"], "阅览区")
         self.assertEqual(self.invoke("library cancel --seat A01 --confirm".split())["data"]["status"], "cancelled")
         seat["bad_page"] = True
         self.assertEqual(self.invoke("library booking".split(), 4)["error"]["code"], "UPSTREAM_FORMAT")
+
+    def test_webvpn_booking_no_entry_application(self):
+        with auth.Session("undergrad", {"network": "webvpn", "sites": ["gateway", "library"], "ua": "fixture"}) as session:
+            store.save("undergrad", session.snapshot())
+        # 图书馆 /my/ 无当前或历史预约时使用“入馆申请”措辞。
+        page = """<html><head><title>图书馆预约系统</title></head>
+            <body><center><p>暂无入馆申请</p></center></body></html>"""
+        def respond(req, **opts):
+            self.assertEqual(req.method, "GET")
+            if req.url == auth.WEBVPN_LOGIN_URL:
+                return reply(req, "西安交通大学WebVPN - 资源站点")
+            self.assertEqual(req.url, auth.vpn_url("http://rg.lib.xjtu.edu.cn:8086/my/"))
+            return reply(req, page)
+        transport = self.transport(respond)
+        result = self.invoke(["library", "booking"])
+        self.assertTrue(result["ok"])
+        self.assertIsNone(result["data"])
+        self.assertEqual(transport.call_count, 2)
+        self.assertEqual(transport.call_args_list[0].args[0].url, auth.WEBVPN_LOGIN_URL)
+
+    def test_library_direct_timeout_suggests_webvpn_without_retrying_writes(self):
+        self.login("library")
+        transport = self.transport(requests.ConnectTimeout())
+        error = self.invoke(["library", "booking"], 4)["error"]
+        self.assertEqual(error["code"], "NETWORK_ERROR")
+        self.assertIn("--network webvpn", error["message"])
+        transport.assert_called_once()
+        transport.reset_mock()
+        error = self.invoke("library cancel --seat A01 --confirm".split(), 4)["error"]
+        self.assertEqual(error["code"], "ACTION_UNVERIFIED")
+        transport.assert_called_once()
+
+    def test_booking_keeps_current_card_separate_from_history(self):
+        self.login("library")
+        history = '<div class="notwell"><hr>历史区域&nbsp;X111</div>'
+        current = """<div class="row well">
+              <hr>阅览区&nbsp;098
+              <div class="col-md-3 cta-button"><h3>使用中</h3></div>
+            </div>"""
+        pages = iter([history, history + current, history + '<div class="well">缺少座位信息</div>'])
+        self.transport(lambda req, **kw: reply(req, next(pages)))
+        self.assertIsNone(self.invoke(["library", "booking"])["data"])
+        self.assertEqual(self.invoke(["library", "booking"])["data"],
+                         dict(seat_id="098", area="阅览区", status="使用中"))
+        self.assertEqual(self.invoke(["library", "booking"], 4)["error"]["code"], "UPSTREAM_FORMAT")
+
+    def test_booking_does_not_treat_script_or_blank_response_as_empty(self):
+        self.login("library")
+        pages = ["", "<script>var empty='暂无预约'</script><p>系统维护中</p>",
+                 "<template><div class='notwell'>暂无入馆申请</div></template><p>维护中</p>",
+                 "<p hidden>暂无入馆申请</p><p>维护中</p>",
+                 "<div class='well'><hr>东区&nbsp;A01</div>" * 2]
+        responses = iter(pages)
+        self.transport(lambda req, **kw: reply(req, next(responses)))
+        for page in pages:
+            with self.subTest(page=page):
+                self.assertEqual(self.invoke(["library", "booking"], 4)["error"]["code"], "UPSTREAM_FORMAT")
+
+    def test_library_cancel_ignores_historical_actions(self):
+        self.login("library")
+        history = """<div class="notwell"><hr>旧区&nbsp;A01
+            <a onclick="showConfirmModal('确认', 'cancel', '11')">旧操作</a></div>"""
+        current = '<div class="well row"><hr>东区&nbsp;A02</div>'
+        button = """<a onclick="showConfirmModal(&#39;确认&#39;, &#39;cancel&#39;, &#39;22&#39;)">取消</a>"""
+        pages = iter([history + current, history + current + button, "OK", "<p>暂无预约</p>"])
+        transport = self.transport(lambda req, **kw: reply(req, next(pages)))
+        cmd = "library cancel --seat A02 --confirm".split()
+        self.assertEqual(self.invoke(cmd, 5)["error"]["code"], "ACCESS_DENIED")
+        transport.assert_called_once()
+        self.assertEqual(self.invoke(cmd)["data"]["status"], "cancelled")
+        self.assertEqual(urlsplit(transport.call_args_list[2].args[0].url).query, "cancel=1&ri=22")
+
+    def test_webvpn_reserve_check_cancel_and_history(self):
+        with auth.Session("undergrad", {"network": "webvpn", "sites": ["gateway", "library"], "ua": "fixture"}) as session:
+            store.save("undergrad", session.snapshot())
+        base = "http://rg.lib.xjtu.edu.cn:8086"
+        empty = "<center><p>暂无入馆申请</p></center>"
+        card = """<div class="well"><hr>北楼二层&nbsp;D004
+            <div class="cta-button"><h3>待入馆</h3>
+            <a onclick="eval(vpn_rewrite_js((function () {
+              showConfirmModal(&#39;确认取消申请?&#39;, &#39;cancel&#39;, &#39;42&#39;);
+            }).toString().slice(14, -2), 2))">取消预约</a></div></div>"""
+        history = card.replace('class="well"', 'class="notwell"')
+        steps = [
+            ("/my/", empty), ("/qseat?sp=east1", {"seat": {"D004": 0}}),
+            ("/seat/?kid=D004&sp=east1", card), ("/my/", card), ("/my/", card),
+            ("/my/", card), ("/my/?cancel=1&ri=42", history), ("/my/", history), ("/my/", history),
+        ]
+        def respond(req, **kw):
+            if req.url == auth.WEBVPN_LOGIN_URL:
+                return reply(req, "西安交通大学WebVPN - 资源站点")
+            path, body = steps.pop(0)
+            self.assertEqual(req.url, auth.vpn_url(base + path))
+            return reply(req, body)
+        self.transport(respond)
+        reserved = self.invoke("library reserve --area east1 --seat D004 --confirm".split())["data"]
+        self.assertEqual(reserved, dict(area="北楼二层", seat_id="D004", status="待入馆"))
+        self.assertEqual(self.invoke(["library", "booking"])["data"], reserved)
+        self.assertEqual(self.invoke("library cancel --seat D004 --confirm".split())["data"]["status"], "cancelled")
+        self.assertIsNone(self.invoke(["library", "booking"])["data"])
+        self.assertFalse(steps)
+
+    def test_library_submission_not_repeated_after_failure(self):
+        self.login("library")
+        calls = []
+        pages = iter(["暂无入馆申请", {"seat": {"A01": 0}}, "<p>该座位已被预约</p>", "暂无入馆申请",
+                      "暂无入馆申请", {"seat": {"A01": 0}}, "OK", "<p>系统维护</p>",
+                      """<div class="well"><hr>东区&nbsp;A01
+                         <a onclick="showConfirmModal('确认', 'cancel', '72')">取消</a></div>""",
+                      "OK", '<input name="execution"><input name="password">'])
+        def respond(req, **kw):
+            calls.append(urlsplit(req.url))
+            return reply(req, next(pages))
+        self.transport(respond)
+        reserve = "library reserve --area east1 --seat A01 --confirm".split()
+        self.assertEqual(self.invoke(reserve, 5)["error"]["code"], "ACCESS_DENIED")
+        self.assertEqual(self.invoke(reserve, 4)["error"]["code"], "ACTION_UNVERIFIED")
+        cancel = "library cancel --seat A01 --confirm".split()
+        self.assertEqual(self.invoke(cancel, 4)["error"]["code"], "ACTION_UNVERIFIED")
+        self.assertEqual(sum(c.path == "/seat/" for c in calls), 2)
+        self.assertEqual(sum("cancel=" in c.query for c in calls), 1)
+        self.assertEqual(len(calls), 11)
 
     def test_campus_update_preserves_form_fields(self):
         self.login("library")

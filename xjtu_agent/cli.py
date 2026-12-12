@@ -68,8 +68,8 @@ def build_parser():
     login.add_argument("--role", choices=["undergrad", "graduate"], help="本科生 undergrad 或研究生 graduate；已有别名沿用原身份，新别名默认本科")
     method = login.add_mutually_exclusive_group()
     method.add_argument("--captcha", action="store_true", help="首次提交即显示图形验证码")
-    login.add_argument("--network", choices=["direct", "webvpn"], help="直连或校园 WebVPN；已有别名沿用原模式，新别名默认直连")
-    method.add_argument("--qr", action="store_true", help="使用移动交通大学扫码登录教务、考勤或思源学堂")
+    login.add_argument("--network", choices=["direct", "webvpn"], help="直连或校园 WebVPN。图书馆登录自动检测校园网，已有 WebVPN 配置继续使用网关")
+    method.add_argument("--qr", action="store_true", help="用移动交通大学扫码。图书馆通过 WebVPN 网关扫码登录")
     status = sub(auth, "status", "查看本地会话，可选联网核验", "auth_status")
     status.add_argument("--check", action="store_true", help="向所选站点核验当前会话")
     for node in (login, status):
@@ -145,7 +145,9 @@ def build_parser():
             node.add_argument("--output", required=True, metavar="新文件", help="本地新文件路径")
     calendar = commands(sub(top, "calendar", "读取教务处公开校历"), "校历命令")
     sub(calendar, "list", "列出已发布的学年校历图片", "calendar")
-    library = commands(sub(top, "library", "查询图书馆座位"), "图书馆命令")
+    library_group = sub(top, "library", "图书馆座位服务，校外请先运行 xjtu auth login --service library --qr")
+    library_group.set_defaults(service="library")
+    library = commands(library_group, "图书馆命令")
     sub(library, "floors", "查看校区和楼层代码", "floors")
     sub(library, "areas", "列出楼层的区域码和名称", "areas").add_argument(
         "--floor", required=True, metavar="楼层码", help="使用 floors 返回的楼层码")
@@ -183,8 +185,11 @@ def prepare(args, today):
         raise invalid("请使用四位学年编号。")
     if op == "areas" and args.floor not in {f for floors in CAMPUS_FLOORS.values() for f in floors}:
         raise invalid("楼层码无效，请运行 library floors。")
-    if op == "login" and args.qr and args.service in {"card", "fitness", "library", "venue"}:
-        raise unavailable("该站点未提供已核实的扫码登录，请使用密码登录或已有 CAS 会话。")
+    if op == "login" and args.qr:
+        if args.service in {"card", "fitness", "venue"}:
+            raise unavailable("该站点未提供已核实的扫码登录，请使用密码登录或已有 CAS 会话。")
+        if args.service == "library" and args.network == "direct":
+            raise unavailable("图书馆直连请使用密码登录。扫码登录请加 --network webvpn 验证网关。")
     if op == "schedule":
         if args.period == "week":
             anchor = parse_date(args.date) if args.date else today
@@ -257,9 +262,18 @@ def dispatch(args, mock, today):
                 args.profile = next((a["profile"] for a in store.accounts() if a["active"]), "default")
             existing = store.read(profile=args.profile) if args.role is None or args.network is None else None
             args.role = args.role or (existing[1] if existing else "undergrad")
-            args.network = args.network or (existing[2].get("network", "direct") if existing else "direct")
+            previous = existing[2].get("network", "direct") if existing else "direct"
+            if args.network is None:
+                if args.service != "library":
+                    args.network = previous
+                elif args.qr or previous == "webvpn":
+                    args.network = "webvpn"
+                # 图书馆密码登录留给认证层检测校园网后选择连接方式。
         saved = None if op == "login" or public else store.read(profile=args.profile)
         if op != "login" and not public and not saved:
+            if getattr(args, "service", None) == "library":
+                option = f" --profile={args.profile}" if args.profile else ""
+                raise CampusError("AUTH_REQUIRED", f"请在个人终端运行 xjtu auth login{option} --service library。校外需先登录 WebVPN，可加 --qr 扫码。", 3)
             raise CampusError("AUTH_REQUIRED", "请先在个人终端运行 xjtu auth login。", 3)
         from .live import run
         result = run("grades" if op == "grade_summary" else op, args, saved)
