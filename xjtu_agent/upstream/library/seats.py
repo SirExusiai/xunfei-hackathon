@@ -7,13 +7,20 @@ from ...core import CampusError, invalid
 from typing import Any
 from urllib.parse import quote
 from lxml import html as lxml_html
+from lxml.etree import ParserError
 from dataclasses import dataclass
 import requests
+from .floors import CAMPUS_FLOORS
 
 BASE_URL = "http://rg.lib.xjtu.edu.cn:8086"
+# 学校 /my/ 空列表页使用“入馆申请”，其他页面也有“预约”措辞。
+NO_BOOKING_TOKENS = ("暂无入馆申请", "暂无预约", "没有预约", "无预约")
 
-# 各校区的真实楼层码（floor-selector 渲染值，楼层数也随之固定），按层数升序
-from .floors import CAMPUS_FLOORS
+
+def _page_text(tree):
+    text = tree.xpath("//body//text()[not(ancestor::script or ancestor::style "
+                      "or ancestor::template or ancestor::*[@hidden])]")
+    return re.sub(r"\s+", "", "".join(text))
 
 
 @dataclass
@@ -97,14 +104,7 @@ class Library:
 
     def get_my_booking(self) -> dict | None:
         response = self._get(f"{BASE_URL}/my/", timeout=12)
-        booking = self._booking_from_html(response.text, response.url)
-        if booking is None:
-            html = lxml_html.fromstring(response.text or "<html/>")
-            if html.xpath("//div[@class='well']") or not (
-                html.xpath("//div[@class='notwell']") or any(w in html.text_content() for w in ("暂无预约", "没有预约", "无预约"))
-            ):
-                raise CampusError("UPSTREAM_FORMAT", "图书馆未返回可识别的预约状态。", 4)
-        return booking
+        return self._booking_from_html(response.text)
 
     def layout(self, area):
         payload = self._parse_json(self._get(f"{BASE_URL}/qseatuist?sp={quote(area, safe='')}", ajax=True).text)
@@ -141,36 +141,47 @@ class Library:
     # ---- 预约页解析 ----
 
     def _booking_from_html(self, html: str, url: str = "") -> dict | None:
-        """从 /my/ 页解析当前有效预约。
+        booking, _ = self._parse_booking_page(html)
+        return booking
 
-        页面结构固定：当前预约卡片是 ``class="well"``（历史卡为 notwell），
-        无 well 卡即无当前预约。座位行 = 卡内第 1 个 <hr> 的 tail（区域名&nbsp;座位号）；
-        状态 = cta-button 内第 1 个无 class 的 h3。
-        入馆后仅渲染“中途离开/返回”的卡片同样适用（与按钮种类无关）。
-        """
-        try:
-            tree = lxml_html.fromstring(html)
-        except Exception:
-            return None
-        cards = tree.xpath("//div[@class='well']")
+    @staticmethod
+    def _parse_booking_page(html: str):
+        """只有明确的空状态或仅有历史卡片时才返回 None，避免误判预约或取消结果。"""
+        tree = lxml_html.document_fromstring(html.strip() or "<html/>")
+        for node in tree.xpath("//template | //body//*[@hidden]"):
+            node.drop_tree()
+        cards = tree.find_class("well")
         if not cards:
-            return None
+            visible = _page_text(tree)
+            if tree.find_class("notwell") or any(token in visible for token in NO_BOOKING_TOKENS):
+                return None, tree
+            raise CampusError("UPSTREAM_FORMAT", "图书馆未返回可识别的预约状态。", 4)
+        if len(cards) != 1:
+            raise CampusError("UPSTREAM_FORMAT", "图书馆返回多张当前预约卡片，请在校方页面核对。", 4)
         card = cards[0]
         hrs = card.xpath(".//hr")
-        if not hrs or not (hrs[0].tail or "").strip():
-            return None
-        tail = hrs[0].tail.strip()
-        if "\xa0" not in tail:  # 座位行固定为 “区域名&nbsp;座位号”，异常结构归为无预约
-            return None
-        area, seat = tail.rsplit("\xa0", 1)
-        area, seat = area.strip(), seat.strip()
+        # 第一个 hr 后是“区域名&nbsp;座位号”，数字座位号须保留前导零。
+        tail = (hrs[0].tail or "").strip() if hrs else ""
+        area, _, seat = tail.rpartition("\xa0")
+        if not area.strip() or not seat.strip():
+            raise CampusError("UPSTREAM_FORMAT", "当前预约卡片缺少区域或座位号，请在校方页面核对。", 4)
         status_nodes = card.xpath(
             ".//div[contains(@class, 'cta-button')]//h3[not(@class)]")
         status_text = status_nodes[0].text_content().strip() if status_nodes else ""
-        return dict(seat_id=seat, area=area, status=status_text)
+        return dict(seat_id=seat.strip(), area=area.strip(), status=status_text), tree
 
 
 CONFIRM_RE = re.compile(r"showConfirmModal\('[^']*', '(\w+)', '(\d+)'\)")
+
+
+def _submit_and_check(api, url):
+    """校方的预约和取消使用 GET。发出后只复查，不能因会话失效或响应异常而重放。"""
+    try:
+        response = api._get(url)
+        response.raise_for_status()
+        return api.get_my_booking(), response.text
+    except (CampusError, requests.RequestException, ParserError, ValueError):
+        raise CampusError("ACTION_UNVERIFIED", "操作结果未确认，请先查 library booking，勿重复提交。", 4) from None
 
 
 def reserve_seat(api, area, seat, swap):
@@ -182,27 +193,44 @@ def reserve_seat(api, area, seat, swap):
     if not any(r.seat_id == seat and r.available for r in api.get_seats(area)[0]):
         raise invalid("该区域的座位当前不可预约，请重新查询。")
     endpoint = "/updateseat/" if current and swap else "/seat/"
-    response = api._get(f"{BASE_URL}{endpoint}?kid={quote(seat, safe='')}&sp={quote(area, safe='')}")
-    response.raise_for_status()
-    result = api.get_my_booking()
+    url = f"{BASE_URL}{endpoint}?kid={quote(seat, safe='')}&sp={quote(area, safe='')}"
+    result, body = _submit_and_check(api, url)
     if result and result["seat_id"] == seat:
         return result
+    if result is None:
+        # 仅转述已知的校方拒绝原因，避免把登录信息或整页 HTML 发给调用方。
+        try:
+            visible = _page_text(lxml_html.document_fromstring(body.strip() or "<html/>"))
+        except (ParserError, ValueError):
+            visible = ""
+        for marker, message in (
+            ("已被预约", "座位已被预约，请重新查询空位。"),
+            ("已被占", "座位已被占用，请重新查询空位。"),
+            ("30分钟内不能重复预约", "校方提示 30 分钟内不能重复预约。"),
+            ("不在预约时间", "当前不在预约开放时间。"),
+            ("未开放", "当前未开放预约。"),
+        ):
+            if marker in visible:
+                raise CampusError("ACCESS_DENIED", message, 5)
     raise CampusError("ACTION_UNVERIFIED", "学校未确认目标座位，请先查询 library booking。", 4)
 
 
 def cancel_seat(api, seat):
     page = api._get(f"{BASE_URL}/my/")
-    current = api._booking_from_html(page.text)
+    current, tree = api._parse_booking_page(page.text)
     if not current or current["seat_id"] != seat:
         raise invalid("当前预约与指定座位不符。")
-    from lxml import etree
-    cards = lxml_html.fromstring(page.text).xpath("//div[@class='well']")
-    markup = unescape(etree.tostring(cards[0], encoding="unicode", method="html"))
-    pairs = CONFIRM_RE.findall(markup) or CONFIRM_RE.findall(unescape(page.text))
+    card = tree.find_class("well")[0]
+    pairs = CONFIRM_RE.findall(unescape(lxml_html.tostring(card, encoding="unicode")))
+    if not pairs:
+        # 部分页面把操作按钮放在当前卡片之外，排除历史预约后再查找。
+        for history in tree.find_class("notwell"):
+            history.drop_tree()
+        pairs = CONFIRM_RE.findall(unescape(lxml_html.tostring(tree, encoding="unicode")))
     ids = {key for action, key in pairs if action == "cancel"}
     if len(ids) != 1:
         raise CampusError("ACCESS_DENIED", "该预约当前未提供取消操作。", 5)
-    api._get(f"{BASE_URL}/my/?cancel=1&ri={ids.pop()}").raise_for_status()
-    if api.get_my_booking() is not None:
+    remaining, _ = _submit_and_check(api, f"{BASE_URL}/my/?cancel=1&ri={ids.pop()}")
+    if remaining is not None:
         raise CampusError("ACTION_UNVERIFIED", "取消后仍有有效预约，请先核对当前状态。", 4)
     return dict(seat_id=seat, status="cancelled")

@@ -275,6 +275,8 @@ def fetch(operation, args, saved):
     with auth.Session(role, payload) as session:
         if session.network == "webvpn" and site in {"card", "fitness", "venue"}:
             raise unavailable("此站点仅支持直连配置。")
+        if site == "library":
+            auth.ensure_library_access(session, args.profile)
         try:
             if site not in session.sites:
                 auth.authorize(session, site)
@@ -287,6 +289,15 @@ def fetch(operation, args, saved):
                         raise
                     auth.authorize(session, site)
                     result = query(session)
+        except (requests.ConnectionError, requests.Timeout):
+            if site == "library" and session.network == "direct" and operation not in WRITES_AND_HANDOFFS:
+                raise CampusError(
+                    "NETWORK_ERROR",
+                    "图书馆直连失败。请检查校园网，或在个人终端运行 "
+                    + auth.library_vpn_command(args.profile) + " 后重试。",
+                    4,
+                ) from None
+            raise
         except CampusError as exc:
             if exc.code == "AUTH_EXPIRED":
                 option = f" --profile={args.profile}" if getattr(args, "profile", None) else ""
