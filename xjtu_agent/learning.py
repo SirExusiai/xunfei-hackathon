@@ -43,7 +43,10 @@ def courses(session, args, api):
             term = current(clock().date())
             args.term_basis = "calendar_estimate"
     args.selected_term = term
-    args.unmapped_courses = sum(r["term"] is None for r in rows)
+    missing = [r["id"] for r in rows if r["term"] is None]
+    args.unmapped_courses = len(missing)
+    if missing:
+        args.unmapped_course_ids = missing
     if rows and args.unmapped_courses == len(rows):
         raise CampusError("UPSTREAM_FORMAT", "没有可识别的学期，请用 xjtu lms courses 和 xjtu lms assignments list 取消学期筛选补查。", 4)
     return [r for r in rows if r["term"] == term]

@@ -14,6 +14,8 @@ HOSTS = {
 }
 FIELDS = {"attendance": "attendance_token", "card": "card_token", "fitness": "fitness_referer"}
 DIRECT_ONLY = {"card", "fitness", "venue"}
+# 上游这三个站点默认不因校外环境切换 WebVPN，但允许显式选网。
+PREFER_DIRECT = {"academic", "qms", "lms"}
 
 
 def service_for(operation, args):
@@ -39,6 +41,33 @@ def service_for(operation, args):
     if operation in {"venues", "slots", "orders", "venue_book", "venue_pay", "venue_cancel"}:
         return "venue"
     return "academic"
+
+
+def login_method(site, network):
+    return "--gui" if site in DIRECT_ONLY or (site == "library" and network == "direct") else "--qr"
+
+
+def check_signed_out(data, site):
+    if site in data.get("blocked", []):
+        error = CampusError("AUTH_REQUIRED", f"已退出该站点，请运行 xjtu auth login --service {site}。", 3)
+        error.guidance["login_blocked"] = True
+        raise error
+
+
+def auth_guidance(args, code):
+    """只描述如何核对、登录失败站点，由本人同意后再打开本机窗口。"""
+    if code not in {"AUTH_REQUIRED", "AUTH_EXPIRED", "WEBVPN_REQUIRED"}:
+        return {}
+    site = service_for(args.operation, args)
+    network = "webvpn" if code == "WEBVPN_REQUIRED" else getattr(args, "selected_network", None) or args.network
+    if network is None and site in PREFER_DIRECT | DIRECT_ONLY:
+        network = "direct"
+    scope = [f"--profile={args.profile}"] if args.profile else []
+    if network:
+        scope.append(f"--network={network}")
+    method = login_method(site, network)
+    return dict(auth_service=site, auth_status_args=["auth", "status", "--json", *scope],
+                auth_login_args=["auth", "login", "--service", site, *scope, method, "--json"])
 
 
 def scope(cookie):

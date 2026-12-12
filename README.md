@@ -49,7 +49,7 @@ xjtu auth status --all
 xjtu auth refresh --service academic --service attendance --service lms
 xjtu today
 xjtu todo
-xjtu agenda --next 7 --include lectures --include fairs --export-ics week.ics
+xjtu agenda --next-week --include lectures --include fairs --export-ics week.ics
 ```
 
 同一别名同时执行普通登录或查询时，需要登录的进程最多等待 150 秒，再读取并核验已更新的会话。不同别名可同时登录。强制登录、重新绑定凭据和退出遇到占用时会提示稍后再试。WebVPN 网关已核验时，只补做目标站点需要的认证。

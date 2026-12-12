@@ -10,6 +10,10 @@ class CampusError(Exception):
         super().__init__(message)
         self.code = code
         self.exit_code = exit_code
+        self.guidance = {}
+
+    def as_dict(self):
+        return dict(code=self.code, message=str(self), **self.guidance)
 
 
 def invalid(message):

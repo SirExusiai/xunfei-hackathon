@@ -16,11 +16,11 @@ def snapshot_rooms(session, args):
     response = session.get("https://gh-release.xjtutoolbox.com/",
                            params={"file": f"static/empty_room/{day}.json"}, timeout=20)
     if response.status_code == 404:
-        raise CampusError("DATA_UNAVAILABLE", f"上游尚未提供 {day} 的教室快照。", 4)
+        raise CampusError("DATA_UNAVAILABLE", f"暂无 {day} 的公开排课文件，无法判断是否有空教室。本科生可改用 --source jwxt 查教务系统。", 4)
     response.raise_for_status()
     campus = response.json().get(args.campus)
     if campus is None or (args.building and args.building not in campus):
-        raise CampusError("DATA_UNAVAILABLE", "快照未收录所选校区或楼栋。", 4)
+        raise CampusError("DATA_UNAVAILABLE", "公开排课文件未收录该校区或楼栋。本科生可改用 --source jwxt 查教务系统。", 4)
     rows = []
     for building, rooms in campus.items():
         if args.building and args.building != building:

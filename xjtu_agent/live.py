@@ -27,6 +27,25 @@ from .upstream.jwxt.score import Score
 from .upstream.lms.lms import LMSUtil
 
 
+class SiteNetworkError(CampusError):
+    """只给只读查询提供网络建议，不把连接超时当作会话过期。"""
+
+    def __init__(self, site, network, profile, *, try_webvpn):
+        name = {"attendance": "课表与考勤系统", "academic": "教务系统", "library": "图书馆"}[site]
+        route = "直连" if network == "direct" else "通过 WebVPN 连接"
+        hint = ("可用同一账号加 --network webvpn 补查，提示未登录时再扫码。"
+                if try_webvpn else "请检查网络连接，暂时无需重新登录。")
+        super().__init__("NETWORK_ERROR", f"{name}{route}失败。{hint}", 4)
+        self.site = site
+        self.network = network
+        self.profile = profile
+        self.retry_network = "webvpn" if try_webvpn else None
+
+    def as_dict(self):
+        return dict(**super().as_dict(), auth_service=self.site, profile=self.profile,
+                    network=self.network, retry_network=self.retry_network)
+
+
 def exam_row(row):
     raw = unicodedata.normalize("NFKC", row.get("KSSJMS") or "").strip()
     result = dict(course=row["KCM"], date=None, start=None, end=None, location=row.get("JASMC"))
@@ -247,6 +266,36 @@ FITNESS_STAGES = {
 }
 
 
+def _other_session(profile, saved, network, site):
+    """只考虑同一别名的另一份会话，损坏的备用记录不阻塞当前查询。"""
+    if not profile or site in saved[2].get("blocked", []):
+        return None
+    try:
+        other = store.read(profile=profile, network=network)
+    except store.SessionRecordError:
+        return None
+    if (not other or other[1] != saved[1] or site in other[2].get("blocked", [])
+            or saved[2].get("identity") != other[2].get("identity")):
+        return None
+    return other
+
+
+def _route_read(profile, saved, site):
+    """优先复用本站已登录的网络，两边条件相同时按站点偏好选择。"""
+    current = saved[2].get("network", "direct")
+    preferred = "direct" if site in state.PREFER_DIRECT else current
+    ready = site in saved[2].get("sites", [])
+    if ready and current == preferred:
+        return saved
+    other_net = "direct" if current == "webvpn" else "webvpn"
+    other = _other_session(profile, saved, other_net, site)
+    if other:
+        other_ready = site in other[2].get("sites", [])
+        if (other_ready and not ready) or (other_ready == ready and other_net == preferred):
+            return other
+    return saved
+
+
 def fetch(operation, args, saved):
     site = state.service_for(operation, args)
 
@@ -257,6 +306,8 @@ def fetch(operation, args, saved):
     if site in state.DIRECT_ONLY and network == "webvpn":
         saved = store.read(profile=profile, network="direct") if auto else None
         if not saved:
+            if auto and getattr(args, "login_flow", None):
+                raise CampusError("AUTH_REQUIRED", "本站需要直连登录。", 3)
             raise unavailable("此站点仅支持直连，请使用 --network direct 登录。")
     if site == "library" and network == "direct" and not auth.can_reach_campus_network():
         saved = store.read(profile=profile, network="webvpn") if auto else None
@@ -305,8 +356,7 @@ def fetch(operation, args, saved):
             state.changed()
         return current
 
-    if site in payload.get("blocked", []):
-        raise CampusError("AUTH_REQUIRED", f"已退出该站点，请运行 xjtu auth login --service {site}。", 3)
+    state.check_signed_out(payload, site)
     with auth.Session(role, state.select(payload, site)) as session, ExitStack() as renewal:
         owner = None
         gateway = None
@@ -364,14 +414,11 @@ def fetch(operation, args, saved):
                     raise
                 renew_site()
                 result = query(session)
-        except (requests.ConnectionError, requests.Timeout):
-            if site == "library" and session.network == "direct" and operation not in WRITES_AND_HANDOFFS:
-                raise CampusError(
-                    "NETWORK_ERROR",
-                    "图书馆直连失败。请检查校园网，或在个人终端运行 "
-                    + auth.library_vpn_command(args.profile) + " 后重试。",
-                    4,
-                ) from None
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            if (site in {"attendance", "library"} or operation == "classrooms") and operation not in WRITES_AND_HANDOFFS | {"check"}:
+                suggest = (session.network == "direct" and auto
+                           and not isinstance(exc, (requests.exceptions.SSLError, requests.exceptions.ProxyError)))
+                raise SiteNetworkError(site, session.network, profile, try_webvpn=suggest) from None
             raise
         except CampusError as exc:
             if exc.code == "AUTH_EXPIRED":
@@ -404,7 +451,21 @@ def run(operation, args, saved=None):
             return auth.login(args)
         if operation == "calendar" or (operation == "classrooms" and args.source == "public"):
             return public_query(operation, args)
-        return fetch(operation, args, saved)
+        site = state.service_for(operation, args)
+        if (getattr(args, "network", None) is None and getattr(args, "profile", None)
+                and site in state.PREFER_DIRECT | {"attendance"}
+                and operation not in WRITES_AND_HANDOFFS | {"preview", "check", "attachment", "archive", "recording"}):
+            saved = _route_read(args.profile, saved, site)
+        try:
+            return fetch(operation, args, saved)
+        except SiteNetworkError as exc:
+            # 只读直连失败后只复用一次已登录的本站会话。不弹码、不改默认网络。
+            if exc.retry_network != "webvpn":
+                raise
+            other = _other_session(exc.profile, saved, "webvpn", exc.site)
+            if not other or exc.site not in other[2].get("sites", []):
+                raise
+            return fetch(operation, args, other)
     except requests.exceptions.JSONDecodeError:
         raise CampusError("UPSTREAM_FORMAT", "校园站点未返回预期的 JSON。", 4) from None
     except requests.HTTPError as exc:
