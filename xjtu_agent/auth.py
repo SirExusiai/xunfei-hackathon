@@ -36,6 +36,7 @@ class AttendanceQRCodeLogin(QRCodeLoginMixin, AttendanceNewLogin):
 VENUE_LOGIN = ("https://org.xjtu.edu.cn/openplatform/oauth/authorize?responseType=code&scope=user_info&appId=1659&state=1"
                "&redirectUri=http://202.117.17.144:8080/web/cas/oauth2url.html")
 
+FITNESS_HOST = urlsplit(FITNESS_LOGIN_URL).hostname
 SITE_URLS = dict(qms="https://qms.xjtu.edu.cn/quality-client/my/tasks", venue=VENUE_LOGIN, lms=LMS_LOGIN_URL, library=LIBRARY_LOGIN_URL, fitness=FITNESS_LOGIN_URL,
                  card=CAMPUS_CARD_LOGIN_URL, gateway=WEBVPN_LOGIN_URL)
 
@@ -135,6 +136,9 @@ class Session(requests.Session):
                 headers["Referer"] = vpn_url(headers["Referer"])
             kwargs["headers"] = headers
         response = super().request(method, url, **kwargs)
+        # 体测登录回调和初始化也可能返回网关错误，优先保留 HTTP 状态，避免误判会话失效。
+        if 500 <= response.status_code < 600 and FITNESS_HOST in (urlsplit(url).hostname, urlsplit(response.url).hostname):
+            response.raise_for_status()
         if not self.authenticating:
             if response.status_code == 401 or at_site(response.url, "login.xjtu.edu.cn"):
                 raise expired()

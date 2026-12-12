@@ -17,6 +17,7 @@ from .upstream.venue import VenueAPIError, VenueBookingTimeError
 from .core import CampusError, days, expired, invalid, lesson, local_timestamp, unavailable
 from .upstream.attendance.attendance import Attendance
 from .upstream.auth.util import ServerError
+from .upstream.fitness.score import Fitness
 from .upstream.gmis.score import GraduateScore
 from .upstream.jwxt.campuses import CAMPUS_BUILDING_DICT
 from .upstream.jwxt.empty_room import EmptyRoom
@@ -237,6 +238,12 @@ class LiveCampus(CampusServices, ServiceActions):
 
 
 WRITES_AND_HANDOFFS = {"evaluate", "reserve", "cancel_seat", "set_campus", "venue_cancel", "homework_submit", "recharge", "venue_book", "venue_pay"}
+FITNESS_STAGES = {
+    urlsplit(auth.FITNESS_LOGIN_URL).path: "登录入口",
+    urlsplit(auth.FitnessLaunch.USER_INFO_URL).path: "会话初始化",
+    urlsplit(Fitness.YEARS_URL).path: "学年查询",
+    urlsplit(Fitness.SCORE_URL).path: "成绩查询",
+}
 
 
 def fetch(operation, args, saved):
@@ -342,6 +349,14 @@ def run(operation, args, saved=None):
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 401:
             raise expired() from None
+        if exc.response is not None and 500 <= exc.response.status_code < 600:
+            target = urlsplit(exc.response.url)
+            if target.hostname == auth.FITNESS_HOST:
+                stage = FITNESS_STAGES.get(target.path, "服务")
+                raise CampusError(
+                    "FITNESS_UNAVAILABLE",
+                    f"校方体测{stage}暂时不可用（HTTP {exc.response.status_code}），请稍后再试，无需重复登录。", 4,
+                ) from None
         if operation in WRITES_AND_HANDOFFS and exc.response is not None and exc.response.status_code >= 500:
             raise CampusError("ACTION_UNVERIFIED", "学校服务异常，请先核对办理记录再重试。", 4) from None
         raise CampusError("UPSTREAM_ERROR", "校园站点返回 HTTP 错误。", 4) from None

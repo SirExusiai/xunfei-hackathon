@@ -1,9 +1,10 @@
 # Adapted from XJTUToolBox, 2026-12-12. See THIRD_PARTY.md (GPL-3.0).
 from __future__ import annotations
 
+import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
-from collections.abc import Mapping
 
 import requests
 
@@ -52,6 +53,8 @@ ITEM_NAMES = {
 
 class Fitness:
     API_ROOT = "https://tyxylp.xjtu.edu.cn/bdlp_h5_fitness_test/public/index.php/index"
+    YEARS_URL = f"{API_ROOT}/fitness/fitnessYear"
+    SCORE_URL = f"{API_ROOT}/Report/getStudentScore"
 
     def __init__(self, session: requests.Session):
         self.session = session
@@ -68,12 +71,20 @@ class Fitness:
         }
 
     def get_years(self) -> list[FitnessYear]:
-        response = self.session.post(
-            f"{self.API_ROOT}/fitness/fitnessYear",
-            data={"from": "1"},
-            headers=self._headers(),
-            timeout=20,
-        )
+        # 此 POST 只读。仅原学年接口的短暂网关故障补查一次，不重放登录或重定向。
+        for attempt in range(2):
+            try:
+                response = self.session.post(
+                    self.YEARS_URL, data={"from": "1"}, headers=self._headers(), timeout=20,
+                )
+                response.raise_for_status()
+                break
+            except requests.HTTPError as exc:
+                failed = exc.response
+                if (attempt or failed is None or failed.status_code not in (502, 503, 504)
+                        or failed.url != self.YEARS_URL or failed.history or "Retry-After" in failed.headers):
+                    raise
+                time.sleep(1)
         payload = _json(response)
         if payload.get("status") != 1:
             raise ServerError(1, payload.get("info") or "查询体测学年失败")
@@ -108,7 +119,7 @@ class Fitness:
 
     def get_score(self, year_num: str) -> FitnessScore:
         response = self.session.post(
-            f"{self.API_ROOT}/Report/getStudentScore",
+            self.SCORE_URL,
             data={"year_num": year_num},
             headers=self._headers(),
             timeout=20,
