@@ -1,0 +1,49 @@
+name: Build XJTU v0.1 assets
+
+on:
+  push:
+    branches: [codex/release-v0.1]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: windows-x64
+          - os: ubuntu-22.04
+            target: linux-x64
+          - os: macos-15
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        run: python -m pip install ".[live,gui,remember]" "pyinstaller>=6.16,<7"
+      - name: Build Python wheel
+        if: runner.os == 'Linux'
+        run: python -m pip wheel --no-deps --wheel-dir dist/v0.1 .
+      - name: Build, unpack and test the executable offline
+        run: python release_tools/build_release.py
+      - name: Upload verified archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xjtu-${{ matrix.target }}
+          path: dist/v0.1/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

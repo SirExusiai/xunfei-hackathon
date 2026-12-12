@@ -1,0 +1,107 @@
+"""Build on the target OS. Only copy files from explicit distribution paths."""
+from importlib import metadata
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from zipfile import ZipFile, ZIP_DEFLATED
+
+from smoke import check
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ("SKILL.md", "references/commands.md", "references/workflows.md")
+OUT = ROOT / "dist" / "v0.1"
+TARGETS = {
+    ("win32", "amd64"): "windows-x64",
+    ("linux", "x86_64"): "linux-x64",
+    ("darwin", "arm64"): "macos-arm64",
+}
+
+
+def notices(dest):
+    """Include license texts from the build environment, excluding local project metadata."""
+    for dist in metadata.distributions():
+        name = dist.metadata["Name"]
+        if name.lower() in {"pip", "setuptools", "wheel", "xjtu-agent-cli"}:
+            continue
+        for item in dist.files or []:
+            if ".." in item.parts or not item.name.lower().startswith(
+                ("license", "copying", "copyright", "notice", "licence")
+            ):
+                continue
+            src = Path(dist.locate_file(item))
+            if src.is_file() and src.suffix not in {".py", ".pyc"}:
+                file = dest / "licenses" / name / Path(item)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, file)
+    for src in (Path(sys.base_prefix) / "LICENSE.txt", Path(os.__file__).parent / "LICENSE.txt"):
+        if src.exists():
+            shutil.copyfile(src, dest / "licenses" / "Python-LICENSE.txt")
+            break
+
+
+def skills(bundle):
+    for item in SKILL:
+        src = ROOT / "skills" / "xjtu-campus" / item
+        dst = bundle / "skills" / "xjtu-campus" / item
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+
+
+def main():
+    target = TARGETS[sys.platform, platform.machine().lower()]
+    OUT.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="xjtu-build-") as tmp:
+        work = Path(tmp)
+        subprocess.run([
+            sys.executable, "-m", "PyInstaller", "--onedir", "--console", "--noupx",
+            "--log-level", "WARN", "--name", "xjtu", "--distpath", str(work / "bin"),
+            "--specpath", str(work), "--workpath", str(work / "work"),
+            "--collect-data", "xjtu_agent.upstream", "--collect-data", "fake_useragent",
+            "--copy-metadata", "keyring", "--collect-submodules", "keyring.backends",
+            str(ROOT / "release_tools" / "xjtu.py"),
+        ], cwd=ROOT, check=True)
+        bundle = work / "bin" / "xjtu"
+        skills(bundle)
+        for item in ("LICENSE", "THIRD_PARTY.md", "release_tools/START.md"):
+            shutil.copyfile(ROOT / item, bundle / Path(item).name)
+        notices(bundle)
+        for path in bundle.rglob("*"):
+            if path.name in {".env", ".git", "login.png", "cookies.json", "session.json"} or (
+                path.suffix in {".sqlite", ".sqlite3", ".db"} or
+                "xjtu_agent" in path.parts and path.suffix in {".py", ".pyc"}
+            ):
+                raise RuntimeError(f"Unexpected file in distribution: {path.name}")
+        stem = OUT / ("xjtu-" + target)
+        unpack = work / "unpacked"
+        if sys.platform == "win32":
+            output = stem.with_suffix(".zip")
+            with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+                for item in sorted(bundle.rglob("*")):
+                    if item.is_file():
+                        archive.write(item, item.relative_to(bundle.parent))
+            with ZipFile(output) as archive:
+                archive.extractall(unpack)
+            check(unpack / "xjtu" / "xjtu.exe")
+        else:
+            output = stem.with_suffix(".tar.gz")
+            with tarfile.open(output, "w:gz") as archive:
+                archive.add(bundle, arcname="xjtu")
+            with tarfile.open(output) as archive:
+                archive.extractall(unpack, filter="data")
+            check(unpack / "xjtu" / "xjtu")
+        if target == "linux-x64":
+            with ZipFile(OUT / "xjtu-campus-skill.zip", "w", ZIP_DEFLATED) as archive:
+                for item in SKILL:
+                    archive.write(bundle / "skills" / "xjtu-campus" / item, "xjtu-campus/" + item)
+                for item in ("LICENSE", "THIRD_PARTY.md"):
+                    archive.write(bundle / item, "xjtu-campus/" + item)
+        print("Packaged:", output.name, output.stat().st_size)
+
+
+if __name__ == "__main__":
+    main()
