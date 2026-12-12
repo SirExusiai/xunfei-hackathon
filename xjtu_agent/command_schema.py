@@ -35,11 +35,12 @@ RULES = {
     "evaluate": [dict(kind="prerequisite", command="evaluations preview", expires_in_seconds=PREVIEW_TTL)],
 }
 BOUNDS = {
+    "read_timeout": (1, 600),
     "section": (1, 11), "end_section": (1, 11), "percent": (0, 100), "wait": (1, 900),
     "pages": (1, 30), "page_size": (1, 100), "interval": (30, None), "count": (1, None),
     "max_bytes": (1, None), "next": (1, 366),
 }
-LOCAL = {"schema", "status", "accounts", "use", "logout", "forget", "login", "clear_cache",
+LOCAL = {"schema", "status", "accounts", "use", "logout", "forget", "login", "clear_cache", "download_progress",
          "doctor", "floors", "auth_status", "subscriptions", "subscribe", "unsubscribe", "sources"}
 LOCAL_WRITES = {"login", "use", "logout", "forget", "clear_cache", "subscribe", "unsubscribe",
                 "refresh", "preview", "attachment", "recording", "archive", "poll", "watch"}

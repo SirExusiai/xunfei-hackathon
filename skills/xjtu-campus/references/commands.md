@@ -62,6 +62,22 @@
 | 6 | FILE_EXISTS 另选文件名。DEPENDENCY_MISSING 说明缺少的组件。STATE_ERROR 明确属于沙箱访问受限时按平台流程申请原只读命令的权限。不要自行改会话或读取凭据 |
 | 1 / 130 | INTERNAL_ERROR / CANCELLED，分别表示内部错误和用户中止 |
 
+### 下载进度
+
+课件归档、作业附件和回放下载共用 `xjtu lms progress --output 原路径 --json`。在运行原下载的电脑、系统用户及相同状态目录下查询，优先使用绝对路径。不查校园网、不需要登录。尽量先查看原命令会话。命令等待超时只说明 Agent 没有收到最终回执。
+
+| data.state | 要做的事 |
+| --- | --- |
+| running | 查看 stage。scanning 正在检查课程活动，activities_checked 是已检查数。checking 校验文件，connecting 连接服务器，downloading 传输，retrying 重试当前文件，packing 写 ZIP，finalizing 完成保存。继续等原任务 |
+| waiting | 至少 10 秒没有新进度，进程还在。对比两次 bytes_done、files_done、activities_checked 与 idle_seconds。等待下一次更新，不能判定卡死 |
+| unresponsive | 进程仍在但至少 20 秒没更新，检查原命令会话和宿主状态，不另开下载，不擅自终止进程 |
+| completed | 核对原命令结果和目标文件，向用户提供文件。files_done 是完成数，files_total 是可下载数，可能另有受限、超预算或主动跳过的资源 |
+| interrupted | 原进程退出且无完成回执。先检查目标文件。目标不存在时，归档可沿用原别名、网络、范围与输出路径加 --resume 继续一次。单个附件和回放只能从头下载 |
+| failed 或 cancelled | 根据原命令错误或 error_code、reason 告知原因。本人取消后不重启。METADATA_TIMEOUT 为获取目录超时，READ_TIMEOUT 为读取文件超时，CONNECT_TIMEOUT 为连接失败。不要反复重跑 |
+| unknown 或 missing | 无记录或先前完成的文件已经移走。核对路径、运行环境和原任务，不能直接推断成功或失败 |
+
+bytes_done 表示已处理的资源字节，包含当前文件已写入的部分和复用文件。重试当前文件时可能回退。bytes_total 未知时为 null。speed_bps 为当前文件的平均字节速度。只向用户报告有用的进展。不要把字段名、内部路径或下载链接贴给用户。
+
 ### 按失败项补查
 
 先保留同一别名、原日期与筛选参数。仅重试只读查询。单条看 `error`，组合查询逐条看 `data.errors`，两处的处理方法相同。

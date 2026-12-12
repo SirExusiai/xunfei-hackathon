@@ -62,11 +62,12 @@
 - `xjtu lms assignments list [--course-id <整数>] [--pending] [--overdue] [--due-from <YYYY-MM-DD>] [--due-to <YYYY-MM-DD>] [--undated] [--unknown] [--partial] [--term <值>] [--refresh]`　列出已发布作业、截止时间及提交状态
 - `xjtu lms assignments show <assignment_id>`　查询已发布作业的状态与附件
 - `xjtu lms assignments submit <assignment_id> [--file <值>…] [--open] [--preview] [--confirm] [--preview-id <值>]`　在学校作业页面交付文件或取得办理入口
-- `xjtu lms attachments download --assignment-id <整数> --upload-id <整数> --output <值>`　下载作业中明确允许下载的附件
+- `xjtu lms attachments download --assignment-id <整数> --upload-id <整数> --output <值> [--read-timeout <整数>]`　下载作业中明确允许下载的附件
 - `xjtu lms replays list --course-id <整数>`　列出已发布的回放活动
 - `xjtu lms replays tracks --lesson-id <整数>`　查看回放的音视频轨道
-- `xjtu lms replays download --lesson-id <整数> --track-id <整数> --output <值>`　保存选中的可下载轨道
-- `xjtu lms archive [--course-id <整数>] [--all] [--output <值>] [--dry-run] [--materials-only] [--skip-video] [--max-bytes <整数>] [--resume]`　将已发布的课件、作业附件和回放归档到 ZIP
+- `xjtu lms replays download --lesson-id <整数> --track-id <整数> --output <值> [--read-timeout <整数>]`　保存选中的可下载轨道
+- `xjtu lms progress --output <值>`　查看指定目标的下载进度，不联网、不读取账号
+- `xjtu lms archive [--course-id <整数>] [--all] [--output <值>] [--dry-run] [--materials-only] [--skip-video] [--max-bytes <整数>] [--resume] [--read-timeout <整数>]`　将已发布的课件、作业附件和回放归档到 ZIP
 
 ## calendar
 

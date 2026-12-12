@@ -103,6 +103,8 @@ def register(sub, commands, top, schedule, library, card, lms, tasks):
     method.add_argument("--file", action="append", metavar="文件", help="通过浏览器提交本人文件，可重复；需要 browser 扩展")
     visit(method)
     consent(node)
+    progress = sub(lms, "progress", "查看指定目标的下载进度，不联网、不读取账号", "download_progress")
+    progress.add_argument("--output", required=True, metavar="原文件", help="与下载命令相同的输出路径")
     node = sub(lms, "archive", "将已发布的课件、作业附件和回放归档到 ZIP", "archive")
     selection = node.add_mutually_exclusive_group(required=True)
     selection.add_argument("--course-id", type=int, help="归档一门课程")
@@ -113,10 +115,18 @@ def register(sub, commands, top, schedule, library, card, lms, tasks):
     node.add_argument("--skip-video", action="store_true", help="略过课程回放和视频附件")
     node.add_argument("--max-bytes", type=int, help="资源总字节上限，跳过未知大小及超出预算的文件")
     node.add_argument("--resume", action="store_true", help="保留并校验已完成文件，成功后清理")
+    download_options(node)
+
+
+def download_options(node):
+    node.add_argument("--read-timeout", type=int, default=60, metavar="秒",
+                      help="读取目录或文件时连续无数据的超时秒数（1–600，默认 60），不限总时长")
 
 
 def validate(args, today):
     op = args.operation
+    if not 1 <= getattr(args, "read_timeout", 60) <= 600:
+        raise invalid("--read-timeout 必须在 1–600 秒之间。")
     if op == "archive":
         if not args.dry_run and not args.output:
             raise invalid("归档需要 --output，预检可用 --dry-run。")
