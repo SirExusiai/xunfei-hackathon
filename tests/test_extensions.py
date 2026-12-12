@@ -225,6 +225,109 @@ class LiveExtensions(ExtensionCase):
         self.assertEqual(rows[0]["amount_cents"], -230)
         self.assertNotIn("12345", str(rows))
 
+    def test_fitness_years_recovers_from_gateway_error_once(self):
+        store.save("undergrad", self.session(sites=["fitness"]).snapshot())
+        rows = [dict(year_num="2024", name="示例学年", checked=True)]
+        def respond(req, **options):
+            self.assertTrue(req.url.endswith("/fitness/fitnessYear"))
+            self.assertEqual((req.method, req.body), ("POST", "from=1"))
+            if sent.call_count == 1:
+                return reply(req, "<title>Bad Gateway</title>", status=502)
+            return reply(req, {"status": 1, "data": {"list": rows}})
+
+        sent = self.transport(respond)
+        with patch("xjtu_agent.upstream.fitness.score.time.sleep") as wait, patch.object(auth, "authorize") as login:
+            self.assertEqual(self.invoke(["fitness", "years"])["data"], rows)
+        wait.assert_called_once_with(1)
+        login.assert_not_called()
+        self.assertEqual(sent.call_count, 2)
+
+    def test_fitness_outage_preserves_session_and_never_prompts(self):
+        store.save("undergrad", self.session(sites=["fitness"]).snapshot())
+        before = store.read()
+        def respond(req, **options):
+            body = '<input name="execution"><input name="password">private-fixture'
+            return reply(req, body, status=502)
+
+        sent = self.transport(respond)
+        with patch("xjtu_agent.upstream.fitness.score.time.sleep"), patch.object(auth, "authorize") as login:
+            for cmd in ("fitness years", "auth status --check --service fitness", "auth login --service fitness"):
+                with self.subTest(cmd=cmd):
+                    sent.reset_mock()
+                    result = self.invoke(cmd.split(), 4)
+                    self.assertFalse(result["ok"])
+                    self.assertNotIn("data", result)
+                    self.assertEqual(result["error"]["code"], "FITNESS_UNAVAILABLE")
+                    self.assertIn("HTTP 502", result["error"]["message"])
+                    self.assertIn("学年查询", result["error"]["message"])
+                    self.assertNotIn("private-fixture", str(result))
+                    self.assertEqual(sent.call_count, 2)
+                    self.assertEqual(store.read(), before)
+        login.assert_not_called()
+
+    def test_fitness_does_not_retry_login_or_user_info(self):
+        store.save("undergrad", self.session(sites=["academic"]).snapshot())
+        before = store.read()
+        callback = ("https://tyxylp.xjtu.edu.cn/view/#/home?uid=1&token=private-fixture"
+                    "&school_id=1&term_id=1&student_num=hidden-student&card_id=1&user_type=1")
+        def respond(req, **options):
+            if req.url == auth.FITNESS_LOGIN_URL:
+                if sent.call_count == fail_at:
+                    return reply(req, "private-fixture", status=502)
+                return reply(req, "", callback)
+            self.assertEqual(req.url, auth.FitnessLaunch.USER_INFO_URL)
+            return reply(req, {"info": "private-fixture"}, status=503)
+
+        sent = self.transport(respond)
+        for fail_at, expected in [(1, "HTTP 502"), (2, "HTTP 502"), (3, "HTTP 503")]:
+            with self.subTest(fail_at=fail_at):
+                sent.reset_mock()
+                error = self.invoke(["fitness", "years"], 4)["error"]
+                self.assertEqual(error["code"], "FITNESS_UNAVAILABLE")
+                self.assertIn(expected, error["message"])
+                self.assertIn("会话初始化" if fail_at == 3 else "登录入口", error["message"])
+                self.assertNotIn("private-fixture", str(error))
+                self.assertNotIn("hidden-student", str(error))
+                self.assertEqual(sent.call_count, fail_at)
+                self.assertEqual(store.read(), before)
+
+    def test_fitness_limits_retry_to_eligible_year_lookup(self):
+        store.save("undergrad", self.session(sites=["fitness"]).snapshot())
+        def respond(req, **options):
+            result = reply(req, "", url, status=status)
+            if retry_after:
+                result.headers["Retry-After"] = "300"
+            return result
+
+        sent = self.transport(respond)
+        for cmd, status, url, retry_after, code in [
+            ("fitness years", 503, None, True, "FITNESS_UNAVAILABLE"),
+            ("fitness years", 500, None, False, "FITNESS_UNAVAILABLE"),
+            ("fitness scores --year 2024", 502, None, False, "FITNESS_UNAVAILABLE"),
+            ("fitness years", 502, "https://example.invalid/error", False, "UPSTREAM_ERROR"),
+            ("fitness years", 502, "https://login.xjtu.edu.cn/cas/login", False, "UPSTREAM_ERROR"),
+            ("fitness years", 403, None, False, "ACCESS_DENIED"),
+        ]:
+            with self.subTest(cmd=cmd, status=status, url=url), patch("xjtu_agent.upstream.fitness.score.time.sleep") as wait:
+                sent.reset_mock()
+                error = self.invoke(cmd.split(), 5 if status == 403 else 4)["error"]
+                self.assertEqual(error["code"], code)
+                self.assertEqual(sent.call_count, 1)
+                wait.assert_not_called()
+
+    def test_fitness_http_error_in_terminal_is_safe(self):
+        store.save("undergrad", self.session(sites=["fitness"]).snapshot())
+        def respond(req, **options):
+            return reply(req, "private-body", req.url + "?ticket=private-query", status=504)
+        sent = self.transport(respond)
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["fitness", "years"]), 4)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("体测学年查询", err.getvalue())
+        self.assertIn("HTTP 504", err.getvalue())
+        self.assertNotIn("private", err.getvalue())
+        self.assertEqual(sent.call_count, 1)
+
     def test_term_ranges_attendance_and_filtered_score(self):
         term = dict(semesterId=1, academicYear="2025-2026", semesterName="第二学期",
                     startDate="2026-03-02", endDate="2026-03-15")
