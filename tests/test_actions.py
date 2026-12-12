@@ -122,10 +122,17 @@ class LiveActions(ExtensionCase):
         with auth.Session("undergrad", {"sites": [site], "ua": "fixture"}) as session:
             store.save("undergrad", session.snapshot())
 
+    def area_lookup(self, name):
+        from xjtu_agent.upstream.library.seats import Library
+        self.enterContext(patch.object(Library, "campus", return_value={"campus":"east"}))
+        self.enterContext(patch.object(Library, "get_area_names", side_effect=lambda floor:
+                          {"east1":name} if floor=="xingqing2floor" else {}))
+
     def transport(self, fn):
         return self.enterContext(patch.object(requests.adapters.HTTPAdapter, "send", side_effect=fn))
 
     def test_library_reserve_cancel_and_invalid_confirmation(self):
+        self.area_lookup("阅览区")
         self.login("library")
         seat = {"current": None, "bad_page": False}
         def respond(req, **opts):
@@ -220,6 +227,7 @@ class LiveActions(ExtensionCase):
         self.assertEqual(urlsplit(transport.call_args_list[2].args[0].url).query, "cancel=1&ri=22")
 
     def test_webvpn_reserve_check_cancel_and_history(self):
+        self.area_lookup('北楼二层')
         with auth.Session("undergrad", {"network": "webvpn", "sites": ["gateway", "library"], "ua": "fixture"}) as session:
             store.save("undergrad", session.snapshot())
         base = "http://rg.lib.xjtu.edu.cn:8086"
@@ -250,6 +258,7 @@ class LiveActions(ExtensionCase):
         self.assertFalse(steps)
 
     def test_library_submission_not_repeated_after_failure(self):
+        self.area_lookup("东区")
         self.login("library")
         calls = []
         pages = iter(["暂无入馆申请", {"seat": {"A01": 0}}, "<p>该座位已被预约</p>", "暂无入馆申请",

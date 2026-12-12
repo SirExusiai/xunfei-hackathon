@@ -37,6 +37,10 @@ class JWXTUtil:
         if result["code"] != '0':
             raise ServerError(message=result["msg"], code=result["code"])
 
+        if result.get("datas", {}).get("userId"):
+            from ...credentials import fingerprint
+            self.session.verified_id = fingerprint(result["datas"]["userId"])
+            self.session.academic_term = (result["datas"].get("welcomeInfo") or {}).get("xnxqdm")
         data = []
         try:
             for one in result["datas"]["userGroups"]:

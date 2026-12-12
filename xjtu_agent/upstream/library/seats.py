@@ -192,10 +192,15 @@ def reserve_seat(api, area, seat, swap):
         raise invalid("当前预约已有同号座位，请先核对区域和座位号。")
     if not any(r.seat_id == seat and r.available for r in api.get_seats(area)[0]):
         raise invalid("该区域的座位当前不可预约，请重新查询。")
+    campus = api.campus()["campus"]
+    names = [api.get_area_names(f) for f in CAMPUS_FLOORS[campus]]
+    expected = [floor[area] for floor in names if area in floor]
+    if len(expected) != 1 or not expected[0] or sum(list(floor.values()).count(expected[0]) for floor in names) != 1:
+        raise CampusError("AREA_UNVERIFIED", "无法唯一确定区域名称，未发送预约。", 4)
     endpoint = "/updateseat/" if current and swap else "/seat/"
     url = f"{BASE_URL}{endpoint}?kid={quote(seat, safe='')}&sp={quote(area, safe='')}"
     result, body = _submit_and_check(api, url)
-    if result and result["seat_id"] == seat:
+    if result and result["seat_id"] == seat and result.get("area") == expected[0]:
         return result
     if result is None:
         # 仅转述已知的校方拒绝原因，避免把登录信息或整页 HTML 发给调用方。

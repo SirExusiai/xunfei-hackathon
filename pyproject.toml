@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xjtu-agent-cli"
-version = "0.3.0"
+version = "0.4.0"
 description = "面向 AI Agent 的西安交通大学校园服务 CLI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,6 +13,7 @@ license-files = ["LICENSE", "THIRD_PARTY.md"]
 dependencies = []
 
 [project.optional-dependencies]
+remember = ["keyring>=25,<27"]
 browser = ["playwright>=1.51,<2"]
 live = ["requests>=2.32,<3", "lxml>=5,<8", "pycryptodome>=3.20,<5", "fake-useragent>=2,<3", "pywin32>=306; sys_platform == 'win32'"]
 
