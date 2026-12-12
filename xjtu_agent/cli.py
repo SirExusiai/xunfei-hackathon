@@ -180,7 +180,7 @@ def build_parser():
         "--floor", required=True, metavar="楼层码", help="使用 floors 返回的楼层码")
     seats = sub(library, "seats", "列出指定区域座位状态", "seats")
     seats.add_argument("--area", required=True, metavar="区域码", help="使用 areas 返回的区域码")
-    seats.add_argument("--available", action="store_true", help="只看可用座位")
+    seats.add_argument("--available", action="store_true", help="只看系统标为空闲的座位，无法据此判断是否开放预约")
     sub(library, "booking", "查看本人当前座位预约", "booking")
     fitness = commands(sub(top, "fitness", "查询个人体测成绩"), "体测命令")
     sub(fitness, "years", "列出可查体测学年", "years")

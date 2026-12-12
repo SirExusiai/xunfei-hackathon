@@ -32,4 +32,4 @@
 
 根据用户的日期、校区、楼栋以及所需连续节次调用 `xjtu classrooms search`。例如“下周一在兴庆校区主楼A自习两节，从第3节开始”，用实际日期传入 `--date`，再传 `--campus 兴庆校区 --building 主楼A --section 3 --end-section 4 --json`。从返回的 room、capacity、start_section、end_section 选出合适地点。空结果可在用户接受的范围内扩大楼栋选择。结果表示教务排课空闲，现场座位和开门情况须到场确认。
 
-如使用研究生身份或用户只想查公开信息，给教室命令加 `--source public`。遇到 DATA_UNAVAILABLE，应说明该日期缺快照。用户也接受图书馆时，依次调用 `library floors`、`library areas --floor …`、`library seats --area … --available`，用返回的区域名与座位号列出备选，并注明查询时刻。
+如使用研究生身份或用户只想查公开信息，给教室命令加 `--source public`。遇到 DATA_UNAVAILABLE，说明当天的空闲教室信息暂时查不到。用户也接受图书馆时，依次调用 `library floors`、`library areas --floor …`、`library seats --area … --available`，列出系统标为空闲的座位。尤其在夜间，不能仅凭空位推断区域开放、免预约或可入馆。用户只找位置时不提交预约。

@@ -5,12 +5,14 @@ import re
 from html import unescape
 from ...core import CampusError, invalid
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 from lxml import html as lxml_html
 from lxml.etree import ParserError
 from dataclasses import dataclass
 import requests
 from .floors import CAMPUS_FLOORS
+from .feedback import NOTICES, notice
+from ..auth.vpn import getVPNUrl
 
 BASE_URL = "http://rg.lib.xjtu.edu.cn:8086"
 # 学校 /my/ 空列表页使用“入馆申请”，其他页面也有“预约”措辞。
@@ -102,9 +104,13 @@ class Library:
             raise ValueError("楼层区域格式异常")
         return {key: name for key, name in payload["sp"].items() if key}
 
-    def get_my_booking(self) -> dict | None:
-        response = self._get(f"{BASE_URL}/my/", timeout=12)
-        return self._booking_from_html(response.text)
+    def get_my_booking(self, *, feedback=None) -> dict | None:
+        response = self._get(f"{BASE_URL}/my/", timeout=12, allow_redirects=feedback is None)
+        if feedback is not None:
+            if response.is_redirect:
+                raise CampusError("BOOKING_REDIRECT", "预约记录页发生跳转，未能核实当前预约。", 4)
+            feedback.add(response, "booking_page")
+        return self._booking_from_html(_body(response))
 
     def layout(self, area):
         payload = self._parse_json(self._get(f"{BASE_URL}/qseatuist?sp={quote(area, safe='')}", ajax=True).text)
@@ -183,13 +189,149 @@ class Library:
 CONFIRM_RE = re.compile(r"showConfirmModal\('[^']*', '(\w+)', '(\d+)'\)")
 
 
-def _submit_and_check(api, url):
-    """校方的预约和取消使用 GET。发出后只复查，不能因会话失效或响应异常而重放。"""
+def _body(response):
+    if response.encoding and response.encoding.lower() == "iso-8859-1" and response.content:
+        try:
+            return response.content.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    return response.text
+
+
+class _Feedback:
+    """Collect only recognized reason codes. A page can consume a one-time notice."""
+    def __init__(self):
+        self.reason = self.source = None
+
+    def add(self, response, source):
+        if self.reason is None:
+            code = notice(_body(response), booking_page=source == "booking_page")
+            if code:
+                self.reason, self.source = code, source
+
+
+def _read_destination(response):
+    # Never follow a supplied URL. Only the fixed, query-free seat selection page
+    # may be read before /my/. The same paths with query parameters can write.
+    if response.status_code not in (301, 302, 303, 307, 308):
+        return None
+    location = response.headers.get("Location")
+    if not location or response.status_code in (307, 308):
+        return "unknown"
+    target = urljoin(response.url, location)
+    for path in ("/seat/", "/my/"):
+        landing = BASE_URL + path
+        if target in (landing, getVPNUrl(landing)):
+            return path
+    return "unknown"
+
+
+_REQUEST_ERRORS = (CampusError, requests.RequestException, ParserError, ValueError)
+
+
+def _issue(exc):
+    if isinstance(exc, requests.Timeout):
+        return "TIMEOUT"
+    if isinstance(exc, requests.HTTPError):
+        return "HTTP_ERROR"
+    if isinstance(exc, requests.RequestException):
+        return "NETWORK_ERROR"
+    if isinstance(exc, CampusError) and exc.code in {"AUTH_EXPIRED", "ACCESS_DENIED", "BOOKING_REDIRECT"}:
+        return exc.code
+    return "UNRECOGNIZED_PAGE"
+
+
+def _reserve_and_check(api, url, current, area, seat):
+    feedback = _Feedback()
+    submit_issue = verification_issue = None
+    stage = "submission"
     try:
         response = api._get(url, allow_redirects=False)
         response.raise_for_status()
-        return api.get_my_booking(), response.text
-    except (CampusError, requests.RequestException, ParserError, ValueError):
+        feedback.add(response, stage)
+        destination = _read_destination(response)
+        if destination == "unknown":
+            submit_issue = "UNEXPECTED_REDIRECT"
+        elif not feedback.reason and destination == "/seat/":
+            stage = "result_page"
+            landing = api._get(BASE_URL + "/seat/", allow_redirects=False)
+            landing.raise_for_status()
+            feedback.add(landing, stage)
+            if landing.is_redirect:
+                submit_issue = "UNEXPECTED_REDIRECT"
+    except _REQUEST_ERRORS as exc:
+        submit_issue = _issue(exc)
+        if isinstance(exc, requests.HTTPError) and exc.response is not None:
+            feedback.add(exc.response, stage)
+
+    # Even a lost submission response can be reconciled by a single read.
+    try:
+        result = api.get_my_booking(feedback=feedback)
+    except _REQUEST_ERRORS as exc:
+        verification_issue = _issue(exc)
+        check = "unavailable"
+    else:
+        if result and result["seat_id"] == seat and result.get("area") == area:
+            return result
+        if result is None:
+            check = "empty"
+        elif current and all(result.get(key) == current.get(key) for key in ("area", "seat_id")):
+            check = "unchanged"
+        else:
+            check = "different"
+
+    evidence = {
+        "empty": "复查时没有查到当前预约。",
+        "unchanged": "复查时仍是原座位，未确认换座成功。",
+        "different": "复查到的区域或座位号与目标不符。",
+        "unavailable": "未能读取或识别当前预约记录。",
+    }[check]
+    if feedback.reason:
+        reason, source = feedback.reason, feedback.source
+        message = NOTICES[reason] + evidence
+    elif verification_issue:
+        reason, source = "VERIFICATION_" + verification_issue, "verification"
+        message = {
+            "TIMEOUT": "复查预约记录超时，无法判断预约是否生效。",
+            "AUTH_EXPIRED": "复查时登录失效，无法判断预约是否生效。",
+            "ACCESS_DENIED": "复查时校方拒绝访问预约记录，无法判断预约是否生效。",
+            "HTTP_ERROR": "复查预约记录时校方返回 HTTP 错误，无法判断预约是否生效。",
+            "NETWORK_ERROR": "复查预约记录时网络异常，无法判断预约是否生效。",
+            "BOOKING_REDIRECT": "复查预约记录时页面跳转，无法判断预约是否生效。",
+        }.get(verification_issue, evidence + "无法判断预约是否生效。")
+    elif submit_issue:
+        reason, source = "SUBMIT_" + submit_issue, stage
+        message = {
+            "TIMEOUT": "读取预约结果页超时。" if stage == "result_page" else "提交预约时连接超时。",
+            "AUTH_EXPIRED": "办理预约时登录失效。",
+            "ACCESS_DENIED": "校方拒绝访问预约页面。",
+            "UNEXPECTED_REDIRECT": "预约页面发生未识别的跳转，已停止跟随。",
+            "HTTP_ERROR": "办理预约时校方返回 HTTP 错误。",
+            "NETWORK_ERROR": "办理预约时网络异常。",
+        }.get(submit_issue, "未能获取有效的预约响应。") + evidence
+    else:
+        reason = {"empty": "NO_BOOKING_RECORD", "unchanged": "BOOKING_UNCHANGED",
+                  "different": "BOOKING_MISMATCH"}[check]
+        source = "verification"
+        message = evidence + "未识别到校方给出的具体原因，无法确认预约是否生效。"
+
+    rejected = feedback.reason is not None and check in {"empty", "unchanged"}
+    error = CampusError("ACCESS_DENIED" if rejected else "ACTION_UNVERIFIED", message, 5 if rejected else 4)
+    error.guidance.update(reason=reason, reason_source=source, booking_check=check)
+    if submit_issue:
+        error.guidance["submit_issue"] = submit_issue
+    if verification_issue:
+        error.guidance["verification_issue"] = verification_issue
+    raise error
+
+
+def _cancel_and_check(api, url):
+    """校方取消使用 GET，发出后只复查，不能因会话失效或响应异常而重放。"""
+    try:
+        response = api._get(url, allow_redirects=False)
+        response.raise_for_status()
+        return api.get_my_booking()
+    except _REQUEST_ERRORS:
         raise CampusError("ACTION_UNVERIFIED", "操作结果未确认，请先查 library booking，勿重复提交。", 4) from None
 
 
@@ -200,7 +342,7 @@ def reserve_seat(api, area, seat, swap, *, before_write=None):
     if current and current["seat_id"] == seat:
         raise invalid("当前预约已有同号座位，请先核对区域和座位号。")
     if not any(r.seat_id == seat and r.available for r in api.get_seats(area)[0]):
-        raise invalid("该区域的座位当前不可预约，请重新查询。")
+        raise invalid("该区域未查到标为空闲的目标座位，未发送预约。")
     campus = api.campus()["campus"]
     names = [api.get_area_names(f) for f in CAMPUS_FLOORS[campus]]
     expected = [floor[area] for floor in names if area in floor]
@@ -212,25 +354,7 @@ def reserve_seat(api, area, seat, swap, *, before_write=None):
             return preview
     endpoint = "/updateseat/" if current and swap else "/seat/"
     url = f"{BASE_URL}{endpoint}?kid={quote(seat, safe='')}&sp={quote(area, safe='')}"
-    result, body = _submit_and_check(api, url)
-    if result and result["seat_id"] == seat and result.get("area") == expected[0]:
-        return result
-    if result is None:
-        # 仅转述已知的校方拒绝原因，避免把登录信息或整页 HTML 发给调用方。
-        try:
-            visible = _page_text(lxml_html.document_fromstring(body.strip() or "<html/>"))
-        except (ParserError, ValueError):
-            visible = ""
-        for marker, message in (
-            ("已被预约", "座位已被预约，请重新查询空位。"),
-            ("已被占", "座位已被占用，请重新查询空位。"),
-            ("30分钟内不能重复预约", "校方提示 30 分钟内不能重复预约。"),
-            ("不在预约时间", "当前不在预约开放时间。"),
-            ("未开放", "当前未开放预约。"),
-        ):
-            if marker in visible:
-                raise CampusError("ACCESS_DENIED", message, 5)
-    raise CampusError("ACTION_UNVERIFIED", "学校未确认目标座位，请先查询 library booking。", 4)
+    return _reserve_and_check(api, url, current, expected[0], seat)
 
 
 def cancel_seat(api, seat, *, before_write=None):
@@ -251,7 +375,7 @@ def cancel_seat(api, seat, *, before_write=None):
     booking_id = ids.pop()
     if before_write and (preview := before_write(current, booking_id)):
         return preview
-    remaining, _ = _submit_and_check(api, f"{BASE_URL}/my/?cancel=1&ri={booking_id}")
+    remaining = _cancel_and_check(api, f"{BASE_URL}/my/?cancel=1&ri={booking_id}")
     if remaining is not None:
         raise CampusError("ACTION_UNVERIFIED", "取消后仍有有效预约，请先核对当前状态。", 4)
     return dict(seat_id=seat, status="cancelled")

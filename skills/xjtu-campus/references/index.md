@@ -82,7 +82,7 @@
 - `xjtu library campus`　查看账号当前的图书馆校区
 - `xjtu library set-campus <campus> [--preview] [--confirm] [--preview-id <值>]`　修改本人的图书馆校区
 - `xjtu library manage [--open]`　进入本人预约页，在馆时按学校显示的按钮签到、暂离或返回
-- `xjtu library reserve --area <值> --seat <值> [--swap] [--preview] [--confirm] [--preview-id <值>]`　预约当前可用的座位
+- `xjtu library reserve --area <值> --seat <值> [--swap] [--preview] [--confirm] [--preview-id <值>]`　申请预约座位并核对当前预约记录
 - `xjtu library cancel --seat <值> [--preview] [--confirm] [--preview-id <值>]`　取消本人当前指定座位的预约
 - `xjtu library availability [--campus <east|inno|west>]`　当前校区各区域实时余座
 
