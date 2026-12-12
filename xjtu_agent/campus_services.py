@@ -96,6 +96,8 @@ class CampusServices:
 
     def fitness_scores(self, args):
         report = Fitness(self.session).get_score(args.year)
+        if report is None:
+            return None
         return dict(year=args.year, total_score=report.total_score, total_grade=report.total_grade,
                     items=[dict(key=i.key, name=i.name, score=i.score, grade=i.grade) for i in report.items])
 

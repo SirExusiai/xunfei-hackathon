@@ -225,6 +225,24 @@ class LiveExtensions(ExtensionCase):
         self.assertEqual(rows[0]["amount_cents"], -230)
         self.assertNotIn("12345", str(rows))
 
+    def test_fitness_score_distinguishes_empty_from_outage_and_zero(self):
+        store.save("undergrad", self.session(sites=["fitness"]).snapshot())
+        cmd = "fitness scores --year 2024".split()
+        body = dict(status=1, info="未查询到该学年体测成绩", data=[])
+        self.transport(lambda req, **kw: reply(req, body))
+        result = self.invoke(cmd)
+        self.assertIsNone(result["data"])
+        self.assertIn("无记录", result["meta"]["message"])
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(cmd), 0)
+        self.assertIn("2024 学年体测成绩无记录", out.getvalue())
+        body.update(info="服务异常", status=0)
+        self.assertEqual(self.invoke(cmd, 4)["error"]["code"], "UPSTREAM_ERROR")
+        body.update(status=1, info="未知格式", data=[1])
+        self.assertFalse(self.invoke(cmd, 4)["ok"])
+        body.update(data={"total_score": "0"})
+        self.assertEqual(self.invoke(cmd)["data"]["total_score"], "0")
+
     def test_fitness_years_recovers_from_gateway_error_once(self):
         store.save("undergrad", self.session(sites=["fitness"]).snapshot())
         rows = [dict(year_num="2024", name="示例学年", checked=True)]
