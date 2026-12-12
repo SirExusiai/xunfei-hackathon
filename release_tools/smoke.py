@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 
-def check(executable):
+def check(executable, *, skill_root=None):
     from xjtu_agent import __version__, store
 
     executable = Path(executable).resolve(strict=True)
@@ -32,17 +32,31 @@ def check(executable):
             return answer
 
         assert __version__ in invoke("--version")
-        assert (executable.parent / "skills/xjtu-campus/references/index.md").is_file()
+        if skill_root:
+            skill_root = Path(skill_root).resolve(strict=True)
+            instructions = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+            assert f"`scripts/xjtu/{executable.name}`" in instructions
+            assert f"对应 CLI `{__version__}`" in instructions
+            assert "<!-- xjtu-entry -->" not in instructions
+            assert executable == skill_root / "scripts/xjtu" / executable.name
+            assert (skill_root / "references/index.md").is_file()
+        assert not (executable.parent / "skills").exists()
         browser = query("doctor --browser")["data"]
         assert browser["offline"] and browser["file_upload"] and not state.exists()
         print("Offline browser file test passed:", browser["browser"])
         assert query("schema lms assignments list")["data"]["path"] == ["lms", "assignments", "list"]
+        assert query("lms progress --output course.zip")["data"]["state"] == "unknown"
+        assert not state.exists()
         assert query("auth status")["data"]["session"] == "absent"
         assert query("exams list", 3)["error"]["code"] == "AUTH_REQUIRED"
         deps = query("--mock doctor")["data"]["dependencies"]
         assert all(deps.values()), deps
         assert query("--mock notices sources")["data"]
         assert len(query("--mock schedule week --next")["data"]) == 5
+        agenda = query("--mock agenda --next-week --auto-login")["data"]
+        assert (agenda["start_date"], agenda["end_date"]) == ("2026-12-14", "2026-12-20")
+        assert agenda["coverage"]["schedule"]["in_range"] == 5
+        assert query("evaluations list", 3)["error"]["auth_service"] == "qms"
         assert query("--mock lms assignments list --pending --course-id 102")["data"][0]["id"] == 201
         assert query("schedule week", 3)["error"]["auth_service"] == "attendance"
         (Path(temp) / "fixture.txt").write_bytes(b"offline only")
@@ -53,13 +67,14 @@ def check(executable):
         assert submitted["meta"]["action"]["status"] == "verified"
         assert query("--mock lms assignments show 201")["data"]["status"] == "submitted"
         assert query("--mock classrooms search --campus 兴庆校区 --section 3")["data"]
-        assert query("--mock lms archive --all --dry-run")["data"]["courses"] == 3
+        assert query("--mock lms archive --all --dry-run --read-timeout 45")["data"]["courses"] == 3
         assert query("--mock library cancel --seat A02 --preview")["meta"]["action"]["status"] == "preview"
         # A blocked service forces the live imports and state decryption, then
         # fails before the first network request. No tokens or accounts involved.
         os.environ["XJTU_STATE_DIR"] = str(state)
         store.save("undergrad", dict(network="direct", blocked=["lms"], sites=[], cookies=[]))
-        failure = query("lms courses", 3)["error"]
+        failure = query("lms courses --auto-login", 3)["error"]
+        assert failure.get("login_blocked") is True
         assert failure["code"] == "AUTH_REQUIRED" and "--service lms" in failure["message"], failure
         print("Offline bundle checks passed:", executable.name, __version__, deps)
 

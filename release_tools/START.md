@@ -1,16 +1,25 @@
 # XJTU Agent CLI 使用说明
 
-## 第一次使用
+## 用 Agent
 
-1. 把整个 `xjtu` 文件夹放到固定位置，保留同级 `_internal`。这是终端程序，双击不会显示常驻窗口。
-2. 将可执行文件所在目录加入用户 PATH，重启终端和 Agent。也可直接在该目录打开终端，Windows PowerShell 用 `.\xjtu.exe`，Linux 和 macOS 用 `./xjtu` 代替下文的 `xjtu`。
-3. 用 `xjtu --mock schedule week --json` 试运行。查询真实课表时运行 `xjtu schedule week`，需要登录时由本人运行 `xjtu auth login --service attendance --qr` 并用移动交通大学扫码。
+下载 `xjtu-campus-` 开头的对应系统压缩包。把解压出的整个 `xjtu-campus` 放进 Agent 的技能目录，保留 `SKILL.md`、`references` 和 `scripts`。无需配置 PATH、安装 Python 或启动服务。
 
-直接使用已有登录。多账号用 `--profile 别名` 指定账号，直连与 WebVPN 会话分开保存。请保管好登录信息、二维码和个人查询结果。
+- Codex 放到用户主目录或项目下的 `.agents/skills/`。
+- Claude Code 放到用户主目录或项目下的 `.claude/skills/`。
+- OpenClaw 放到工作区的 `skills/`。
+- Kimi Code 放到项目下的 `skills/`，在项目目录运行 `kimi --skills-dir ./skills`。
 
-## 接入 Agent
+重新打开会话后说“查一下下周课表”。允许 Agent 在本机运行随包程序。需要登录时本人在本机窗口用移动交通大学扫码确认或输入凭据，命令会继续查询。登录信息保存在本机用户目录，不随技能包分发。多账号请告诉 Agent 要使用的别名。
 
-将包内 `skills/xjtu-campus` 整个目录复制到项目的 `.agents/skills/`（Codex）、`.claude/skills/`（Claude Code）或工作区的 `skills/`（OpenClaw）。Kimi Code 可在解压目录运行 `kimi --skills-dir ./skills`。重新打开会话，试着说“结合下周课表、考试和未完成作业，帮我安排复习计划”。
+## 用终端
+
+独立 CLI 压缩包解压后，在 `xjtu` 文件夹中打开终端。使用技能包时，程序在 `scripts/xjtu`。保留同级 `_internal`，不要只移动可执行文件。下面命令里的 `xjtu`，在 Windows PowerShell 用 `.\xjtu.exe`，Linux 和 macOS 用 `./xjtu`。也可以将此目录加入 PATH。
+
+试试 `xjtu schedule week --next --auto-login`。已有会话直接用，缺登录时最多发起一次本机验证。取消时关闭窗口。无人值守时省略 `--auto-login`。
+
+## 下载课件
+
+直接告诉 Agent 课程名和保存位置。需要手动查进度时用 `xjtu lms progress --output 原文件路径`，可区分检查资料、传输文件、打包和进程中断。等待超时先查进度，避免重复启动。
 
 ## 提交作业文件
 
