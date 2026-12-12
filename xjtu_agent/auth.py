@@ -329,9 +329,9 @@ def verify(session, site):
         QMSAutoJudge(session).get_tasks()
     elif site == "venue":
         from .upstream.venue import VenueUtil
-        page = session.get(VenueUtil.BASE_URL + "/web/index.html").text
-        from lxml import html
-        if not html.fromstring(page).xpath('//input[(@id="userno" or @name="userno") and string-length(@value)>0]'):
+        page = VenueUtil.parse_page(session.get(VenueUtil.BASE_URL + "/web/index.html"))
+        if not page.xpath('//input[(@id="userno" or @name="userno") and string-length(@value)>0]'):
+            VenueUtil.check_booking_time(page)
             raise expired()
     elif site == "lms":
         LMSUtil(session).get_my_courses()

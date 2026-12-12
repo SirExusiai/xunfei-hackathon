@@ -1,5 +1,7 @@
 # 源码归属与分发
 
+2026-12-12，调整源自 XJTUToolBox 的场馆模块 `xjtu_agent/upstream/venue.py`，从 HTML 标题和正文识别预订时间限制，仅向 CLI 传递归纳后的原因和已识别的时段。
+
 2026-12-12，图书馆接入参考 XJTUToolBox 的 `app/utils/session_manager.py` 和 `app/sessions/library_session.py`。CLI 在直连前限时探测校内考勤入口，使用 WebVPN 时先核验网关，预约页解析增加了对“暂无入馆申请”的识别。
 
 XJTU Agent CLI 以 GNU GPL 第 3 版分发。完整许可证随源码及安装包提供。分发本作品或其二进制时，保留许可证、署名及修改说明，并依 GPLv3 第 4 至 6 条向接收者提供相应源码和构建材料。比赛交付可提供本仓库的完整源码及安装说明。

@@ -50,6 +50,7 @@
 | 3 | LOGIN_IN_PROGRESS 等待该别名的操作结束再检查状态。SESSION_CHANGED 先核对账号和网络，不要自动重放写操作 |
 | 3 | WEBVPN_REQUIRED，无法确认校园网可达或缺少网关会话。请本人登录 WebVPN，核对别名后重查。图书馆联网命令会先核验网关，`library floors` 和 Mock 离线可用 |
 | 4 | DATA_UNAVAILABLE（如日期快照缺失）/ NETWORK_ERROR / UPSTREAM_ERROR / UPSTREAM_FORMAT，提示站点及失败原因；网络恢复后可重查，只据成功数据回答 |
+| 4 | VENUE_BOOKING_TIME 表示校方限制场馆预订时间。转述提示中给出的时段，未提供时不要猜测。开放后再查，无需重新登录，不要自动重试预订或取消 |
 | 5 | UNSUPPORTED / ACCESS_DENIED，记录该身份或日期范围的缺口 |
 | 6 | FILE_EXISTS（请另选新文件）/ DEPENDENCY_MISSING / STATE_ERROR，检查真实模式依赖、本地会话权限 |
 | 1 / 130 | INTERNAL_ERROR / CANCELLED，分别表示内部错误和用户中止 |
