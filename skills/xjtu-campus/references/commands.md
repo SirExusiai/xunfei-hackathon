@@ -19,6 +19,7 @@
 | `xjtu auth accounts`、`xjtu auth use 本科 --network direct` | 每个别名列出默认网络 `network` 和已保存网络 `networks`。用 `auth use` 切换账号及默认网络 |
 | `xjtu --profile 本科 --network direct schedule today` | 本次查询只用指定网络。省略网络时优先使用默认网络，校外图书馆可改用同一别名已保存的 WebVPN，校园卡、体测和场馆仅使用直连 |
 | `xjtu auth login --profile 本科 --role undergrad --qr --network webvpn` | 在本机弹窗扫码验证网关和站点。教务、考勤、LMS 支持扫码。校园卡和体测仅直连 |
+| `xjtu auth login --service card --gui` | 本机密码窗口，适用于校园卡、体测等需要密码的站点。由本人输入密码及验证码，勿在聊天中索取。需要 Tkinter，图形验证码另需安装 .[live,gui] |
 | `xjtu auth login --profile 本科 --service library --network webvpn --qr` | 优先复用 WebVPN 网关和图书馆单点登录，按需由本人扫码。随后用 `xjtu --profile 本科 library booking --json` 查询。同一别名下的直连会话仍保留 |
 | `xjtu auth login --service library` | 密码登录时自动检测校园网，校外先登录 WebVPN。已有 WebVPN 配置沿用网关。可显式指定 `--network webvpn`，强制直连 `--network direct` 仍需通过校园网检查 |
 | `xjtu schedule terms`、`xjtu schedule term --term 2026-2027-1` | 从考勤系统发现学期和日期，按所选学期展开课表，省略学期码查当前学期 |

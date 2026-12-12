@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from . import qr_popup, store, credentials, session_state as state
+from . import password_popup, qr_popup, store, credentials, session_state as state
 from .core import CampusError, expired, invalid, unavailable
 from .upstream.attendance.attendance import Attendance, AttendanceNewLogin, attendance_domain
 from .upstream.auth.constant import (ATTENDANCE_WEBVPN_URL, CAMPUS_CARD_LOGIN_URL, FITNESS_LOGIN_URL, GMIS_LOGIN_URL,
@@ -266,6 +266,13 @@ def scan(driver, opts):
 
 
 def authorize(session, site, *, interactive=False, captcha=False, qr=False):
+    gui = interactive and getattr(session, "gui", False)
+
+    def challenge_code():
+        if gui:
+            return password_popup.ask("captcha", site, session.network, image=driver.getJCaptchaCode())[0]
+        return read_captcha(driver)
+
     role = session.role
     graduate = role == "graduate"
     account = NewLogin.POSTGRADUATE if graduate else NewLogin.UNDERGRADUATE
@@ -298,15 +305,18 @@ def authorize(session, site, *, interactive=False, captcha=False, qr=False):
                     raise expired()
                 username, password = session.pair
             else:
-                require_terminal()
-                username = prompt("校园统一认证账号：")
-                password = getpass("密码：", stream=sys.stderr)
+                if gui:
+                    username, password = password_popup.ask("password", site, session.network, remember=session.remember)
+                else:
+                    require_terminal()
+                    username = prompt("校园统一认证账号：")
+                    password = getpass("密码：", stream=sys.stderr)
                 if getattr(session, "remember", False):
                     session.pair = (username, password)
             session.login_id = credentials.fingerprint(username)
             if not username or not password:
                 raise CampusError("AUTH_FAILED", "账号或密码为空。", 3)
-            challenge = read_captcha(driver) if captcha else ""
+            challenge = challenge_code() if captcha else ""
             state, detail = driver.login(username, password, jcaptcha=challenge, **opts)
             del password
         else:
@@ -333,17 +343,21 @@ def authorize(session, site, *, interactive=False, captcha=False, qr=False):
             if not interactive:
                 raise expired()
             if state == LoginState.REQUIRE_MFA:
-                require_terminal("校方要求短信验证，请本人在交互终端完成登录。")
-                if prompt("需要两步验证，发送短信验证码？[y/N] ").lower() != "y":
-                    raise CampusError("CANCELLED", "已取消短信验证。", 130)
+                if gui:
+                    password_popup.ask("confirm", site, session.network)
+                else:
+                    require_terminal("校方要求短信验证，请本人在交互终端完成登录。")
+                    if prompt("需要两步验证，发送短信验证码？[y/N] ").lower() != "y":
+                        raise CampusError("CANCELLED", "已取消短信验证。", 130)
                 detail.send_verify_code()
-                detail.verify_phone_code(getpass("短信验证码：", stream=sys.stderr))
+                code = password_popup.ask("sms", site, session.network)[0] if gui else getpass("短信验证码：", stream=sys.stderr)
+                detail.verify_phone_code(code)
                 state, detail = resume(**opts)
             elif state == LoginState.REQUIRE_CAPTCHA and not qr:
-                state, detail = driver.login(jcaptcha=read_captcha(driver), **opts)
+                state, detail = driver.login(jcaptcha=challenge_code(), **opts)
             elif state == LoginState.FAIL:
                 if not getattr(session, "automatic", False) and not qr and "验证码" in str(detail) and "短信" not in str(detail):
-                    state, detail = driver.login(jcaptcha=read_captcha(driver), **opts)
+                    state, detail = driver.login(jcaptcha=challenge_code(), **opts)
                     continue
                 raise CampusError("AUTH_FAILED", "认证未通过。请核对凭据；需要图形验证码时使用 --captcha。", 3)
             else:
@@ -553,13 +567,14 @@ def validate_identity(profile, role, session):
 
 def _new_login(args):
     path = args.env_file
-    if not args.qr and not path and not args.pair:
+    if not args.qr and not path and not args.pair and not args.gui:
         require_terminal()
     old = args.saved[2] if args.saved else {}
     initial = args.gateway or {"network": args.network, "ua": old.get("ua")}
     with Session(args.role, initial) as session:
         session.pair = credentials.read_file(path, args.fix_permissions) if path else args.pair
         session.remember = args.remember
+        session.gui = args.gui
         session.automatic = args.automatic
         if args.network == "webvpn" and args.gateway is None:
             session.gateway_login = True
@@ -612,7 +627,7 @@ def login(args):
         args.saved = store.read(profile=args.profile, network=args.network)
         reused = bool(not fresh and args.saved and _resume(args, args.saved))
         if not reused:
-            provider = store.provider(args.profile) if not fresh and not args.qr and args.saved else None
+            provider = store.provider(args.profile) if not fresh and not args.qr and not args.gui and args.saved else None
             if provider and not provider.get("paused"):
                 recover(args.profile, args.service, args.network, args.saved, args.owner, gateway=args.gateway)
                 store.use(args.profile, args.network)
@@ -630,7 +645,7 @@ def recover(profile, site, network, saved, owner, *, gateway=None):
     try:
         args = SimpleNamespace(profile=profile, service=site, network=network, role=saved[1],
                                automatic=True, pair=credentials.load(config), owner=owner, saved=saved, gateway=gateway,
-                               captcha=False, qr=False, env_file=None, remember=False)
+                               captcha=False, qr=False, gui=False, env_file=None, remember=False)
         _new_login(args)
     except CampusError as exc:
         if exc.code in {"AUTH_FAILED", "ACCOUNT_MISMATCH", "INTERACTION_REQUIRED"}:
