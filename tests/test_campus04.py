@@ -98,7 +98,10 @@ class Commands(ExtensionCase):
               patch("xjtu_agent.mock.MockCampus.exams", return_value=exams)):
             rolling = self.demo("agenda --next 7")
             week = self.demo("agenda --next-week")
+            self.assertEqual(self.demo("agenda"), rolling)
             self.invoke("--mock agenda --next-week --next 7".split(), 2)
+            self.invoke("--mock agenda --next 7 --next-week".split(), 2)
+            self.invoke("--mock agenda --next 0".split(), 2)
         self.assertEqual((rolling["start_date"], rolling["end_date"]), ("2026-12-13", "2026-12-19"))
         self.assertEqual(rolling["coverage"]["exams"]["outside_range"], 2)
         self.assertEqual((week["start_date"], week["end_date"]), ("2026-12-14", "2026-12-20"))

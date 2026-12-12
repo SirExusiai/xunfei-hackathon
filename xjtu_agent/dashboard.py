@@ -26,7 +26,8 @@ def register(sub, top, card, library, attendance):
         node.add_argument("--refresh", action="store_true", help="刷新作业缓存")
         if op == "agenda":
             period = node.add_mutually_exclusive_group()
-            period.add_argument("--next", type=int, default=7, help="从今天算起的天数，默认 7 天")
+            # Python 3.11 的 argparse 可能把显式传入的整数 7 当成未提供的默认值，跳过互斥检查。
+            period.add_argument("--next", type=int, help="从今天算起的天数，默认 7 天")
             period.add_argument("--next-week", action="store_true", help="下个自然周，周一至周日")
             node.add_argument("--export-ics", help="保存到新的 ICS 文件")
             node.add_argument(
@@ -181,6 +182,8 @@ def attendance_summary(args, today, call):
 
 def agenda(args, today, mock, call, attempt, errors):
     n = getattr(args, "next", 1)
+    if n is None:
+        n = 7
     if not 1 <= n <= 366:
         raise invalid("请指定 1–366 天。")
     start = today + timedelta(days=7 - today.weekday()) if getattr(args, "next_week", False) else today
