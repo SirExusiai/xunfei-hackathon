@@ -14,7 +14,7 @@ from xjtu_agent.core import CampusError, expired
 
 if LIVE:
     import requests
-    from xjtu_agent import auth
+    from xjtu_agent import auth, live
 
 
 @unittest.skipUnless(LIVE, "需要真实适配器依赖")
@@ -241,3 +241,60 @@ cli.main(["auth", "login", "--profile", "A", "--qr"])
         self.assertEqual(proc.returncode, 0)
         with store.login_lock("A"):
             self.assertEqual(store.account()["profile"], "B")
+
+    def test_overlapping_commands_wait_for_first_login(self):
+        child = """
+import sys
+from xjtu_agent import auth, store
+with store.login_lock("A") as owner:
+    print("ready", flush=True)
+    sys.stdin.readline()
+    with auth.Session("undergrad", {"sites": ["academic"], "ua": "fixture"}) as s:
+        store.save(s.role, s.snapshot(), profile="A", owner=owner)
+"""
+        for cmd in ("auth login --profile A --qr", "--profile A exams list"):
+            with self.subTest(cmd=cmd), subprocess.Popen(
+                [sys.executable, "-c", child], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            ) as proc:
+                try:
+                    self.assertEqual(proc.stdout.readline().strip(), b"ready")
+                    alive = store._process_alive
+
+                    def release(pid, expires):
+                        if not proc.stdin.closed:
+                            proc.stdin.close()
+                        return alive(pid, expires)
+
+                    with patch.object(store, "_process_alive", side_effect=release) as waited, \
+                            patch.object(auth, "verify"), patch.object(auth, "_new_login") as fresh, \
+                            patch.object(live.LiveCampus, "exams", return_value=[]):
+                        result = self.invoke(cmd.split())
+                        self.assertTrue(waited.called)
+                        if cmd.startswith("auth"):
+                            self.assertTrue(result["data"]["reused"])
+                        fresh.assert_not_called()
+                finally:
+                    proc.stdin.close()
+                    proc.wait(timeout=10)
+                self.assertEqual(proc.returncode, 0)
+                store.logout("A")
+
+    def test_verified_gateway_survives_site_challenge(self):
+        store.save("undergrad", dict(network="webvpn", sites=["gateway"], ua="fixture", identity="sample"), profile="A")
+
+        def verify(session, site):
+            if site == "gateway":
+                session.cookies.set("vpn", "renewed", domain="webvpn.xjtu.edu.cn")
+
+        def grant(session, site, *, interactive=False, **kwargs):
+            self.assertEqual(site, "lms")
+            if not interactive:
+                raise expired()
+            self.assertFalse(session.gateway_login)
+            self.assertEqual(session.cookies.get("vpn"), "renewed")
+            session.scan_id = "sample"
+            session.sites.add(site)
+
+        with patch.object(auth, "verify", side_effect=verify), patch.object(auth, "authorize", side_effect=grant):
+            self.invoke("auth login --profile A --service lms --qr".split())
+        self.assertEqual(store.read()[2]["sites"], ["gateway", "lms"])

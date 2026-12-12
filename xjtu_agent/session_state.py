@@ -73,6 +73,8 @@ def updated(old, session, site):
         identity=old.get("identity"),
         method=old.get("method"),
     )
+    if "generation" in old:
+        new["generation"] = old["generation"]
     if getattr(session, "academic_term", None):
         new["term"] = session.academic_term
         new["term_date"] = clock().date().isoformat()

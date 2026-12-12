@@ -471,21 +471,30 @@ def _verified(session, site):
     return False
 
 
+def verified_gateway(session):
+    """Return the live gateway cookies, including any rotated by verification."""
+    if session.network != "webvpn" or "gateway" not in session.sites:
+        return None
+    session.gateway_login = True
+    try:
+        return session.snapshot() if _verified(session, "gateway") else None
+    finally:
+        session.gateway_login = False
+
+
 def _resume(args, saved):
     version, role, data = saved
     with Session(role, state.select(data, args.service)) as session:
         if session.network == "webvpn":
-            session.gateway_login = True
-            try:
-                if "gateway" not in session.sites or not _verified(session, "gateway"):
-                    return False
-            finally:
-                session.gateway_login = False
+            args.gateway = verified_gateway(session)
+            if args.gateway is None:
+                return False
         renew = args.service not in session.sites or not _verified(session, args.service)
         if renew:
             # 首次访问本站或站点票据失效，先用同一网络的 CAS 会话静默换票。
             try:
                 authorize(session, args.service)
+                verify(session, args.service)
             except CampusError as exc:
                 if exc.code != "AUTH_EXPIRED":
                     raise
@@ -495,7 +504,6 @@ def _resume(args, saved):
                 if args.qr and args.service == "library":
                     raise CampusError("INTERACTION_REQUIRED", "WebVPN 已登录，图书馆仍需验证。请在个人终端去掉 --qr 使用密码登录。", 3) from None
                 return False
-            verify(session, args.service)
         updated = state.updated(data, session, args.service)
         updated["identity"] = data.get("identity") or getattr(session, "verified_id", None)
         if not store.save(role, updated, previous=version, profile=args.profile, owner=args.owner):
@@ -533,11 +541,12 @@ def _new_login(args):
     if not args.qr and not path and not args.pair:
         require_terminal()
     old = args.saved[2] if args.saved else {}
-    with Session(args.role, {"network": args.network, "ua": old.get("ua")}) as session:
+    initial = args.gateway or {"network": args.network, "ua": old.get("ua")}
+    with Session(args.role, initial) as session:
         session.pair = credentials.read_file(path, args.fix_permissions) if path else args.pair
         session.remember = args.remember
         session.automatic = args.automatic
-        if args.network == "webvpn":
+        if args.network == "webvpn" and args.gateway is None:
             session.gateway_login = True
             try:
                 authorize(session, "gateway", interactive=True, captcha=args.captcha, qr=args.qr)
@@ -551,6 +560,8 @@ def _new_login(args):
         verify(session, args.service)
         identity = validate_identity(args.profile, args.role, session)
         data = state.updated(old, session, args.service)
+        if args.saved:
+            data.setdefault("generation", args.saved[0])
         data.update(identity=identity, method="qr" if args.qr else "password")
         prior = store.provider(args.profile)
         binding = None
@@ -575,33 +586,35 @@ def login(args):
     args.profile = args.profile or "default"
     args.automatic = False
     args.pair = None
-    with store.login_lock(args.profile) as args.owner:
+    args.gateway = None
+    fresh = args.force or args.remember or args.env_file
+    with store.login_lock(args.profile, wait=0 if fresh else store.LOGIN_WAIT) as args.owner:
         account = store.account(args.profile) or {}
         args.role = args.role or account.get("role", "undergrad")
         if account and account["role"] != args.role:
             raise invalid("该别名已绑定其他身份，请为新身份使用不同别名。")
         _select_login_network(args, account)
         args.saved = store.read(profile=args.profile, network=args.network)
-        fresh = args.force or args.remember or args.env_file
         reused = bool(not fresh and args.saved and _resume(args, args.saved))
         if not reused:
-            if not fresh and not args.qr and args.saved and store.provider(args.profile) and not store.provider(args.profile).get("paused"):
-                recover(args.profile,args.service,args.network,args.saved,args.owner)
-                store.use(args.profile,args.network)
+            provider = store.provider(args.profile) if not fresh and not args.qr and args.saved else None
+            if provider and not provider.get("paused"):
+                recover(args.profile, args.service, args.network, args.saved, args.owner, gateway=args.gateway)
+                store.use(args.profile, args.network)
             else:
                 _new_login(args)
         return dict(session="saved", role=args.role, verified=True, service=args.service,
                     profile=args.profile, network=args.network, reused=reused)
 
 
-def recover(profile, site, network, saved, owner):
+def recover(profile, site, network, saved, owner, *, gateway=None):
     from types import SimpleNamespace
     config = store.provider(profile)
     if not config or config.get("paused"):
         raise expired()
     try:
         args = SimpleNamespace(profile=profile, service=site, network=network, role=saved[1],
-                               automatic=True, pair=credentials.load(config), owner=owner, saved=saved,
+                               automatic=True, pair=credentials.load(config), owner=owner, saved=saved, gateway=gateway,
                                captcha=False, qr=False, env_file=None, remember=False)
         _new_login(args)
     except CampusError as exc:

@@ -32,27 +32,53 @@ def _connect(filename, timeout=5):
     return sqlite3.connect(path, timeout=timeout)
 
 
+def _process_alive(pid, expires):
+    """Only fall back to the lease deadline if the OS cannot inspect the owner."""
+    try:
+        if os.name == "nt":
+            # os.kill(pid, 0) terminates a process on Windows. Only request wait access.
+            from _winapi import CloseHandle, OpenProcess, SYNCHRONIZE, WAIT_OBJECT_0, WaitForSingleObject
+
+            try:
+                handle = OpenProcess(SYNCHRONIZE, False, pid)
+            except OSError as exc:
+                if exc.winerror == 87:  # ERROR_INVALID_PARAMETER: PID no longer exists.
+                    return False
+                raise
+            try:
+                return WaitForSingleObject(handle, 0) != WAIT_OBJECT_0
+            finally:
+                CloseHandle(handle)
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return expires > time.time()
+
+
+# Allow one QR scan (120 seconds) plus the final server round trips.
+LOGIN_WAIT = 150
+
+
 @contextmanager
-def login_lock(profile):
-    """Short transactions only. A dead process cannot strand its lease."""
+def login_lock(profile, *, wait=0):
     owner = uuid.uuid4().hex
-    with closing(database()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT pid,expires FROM leases WHERE name=?", (profile,)).fetchone()
-        if row and row[1] > time.time():
-            alive = True
-            if os.name == "posix":
-                try:
-                    os.kill(row[0], 0)
-                except ProcessLookupError:
-                    alive = False
-                except PermissionError:
-                    pass
-            if alive:
-                raise CampusError("LOGIN_IN_PROGRESS", "该别名正在登录或退出，请稍后再试。", 3)
-        db.execute(
-            "INSERT OR REPLACE INTO leases VALUES(?,?,?,?)", (profile, owner, os.getpid(), time.time() + 600)
-        )
+    deadline = time.monotonic() + wait
+    while True:
+        with closing(database()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT pid,expires FROM leases WHERE name=?", (profile,)).fetchone()
+            if not row or not _process_alive(*row):
+                db.execute(
+                    "INSERT OR REPLACE INTO leases VALUES(?,?,?,?)", (profile, owner, os.getpid(), time.time() + 600)
+                )
+                break
+        # Never sleep inside a transaction or wait for our own nested lock.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or row[0] == os.getpid():
+            raise CampusError("LOGIN_IN_PROGRESS", "该别名正在登录或退出，请稍后再试。", 3)
+        time.sleep(min(0.1, remaining))
     try:
         yield owner
     finally:
@@ -169,7 +195,21 @@ def read(*, metadata=False, profile=None, network=None):
     return row[0], row[1], data
 
 
+def wait_for_login(profile):
+    """Wait only when a process is already preparing the first local session."""
+    if not (directory() / "session.sqlite3").exists():
+        return
+    with closing(database()) as conn:
+        pending = conn.execute("SELECT 1 FROM leases WHERE name=?", (profile,)).fetchone()
+    if pending:
+        with login_lock(profile, wait=LOGIN_WAIT):
+            pass
+
+
 def save(role, data, previous=None, profile="default", *, owner=None, provider=None):
+    # Keep the first version across renewals without altering legacy payloads on read.
+    if previous and "generation" not in data:
+        data = dict(data, generation=previous)
     blob = protect(data)
     network = data.get("network", "direct")
     version = uuid.uuid4().hex
@@ -180,6 +220,13 @@ def save(role, data, previous=None, profile="default", *, owner=None, provider=N
             and not conn.execute("SELECT 1 FROM leases WHERE name=? AND owner=?", (profile, owner)).fetchone()
         ):
             raise CampusError("SESSION_CHANGED", "登录锁已过期，请重新核验。", 3)
+        if previous and not owner:
+            # A regular reader must not invalidate an in-flight login's version.
+            lease = conn.execute(
+                "SELECT pid,expires FROM leases JOIN sessions USING(name) WHERE version=?", (previous,)
+            ).fetchone()
+            if lease and _process_alive(*lease):
+                return False
         if previous is None:
             conn.execute("UPDATE profiles SET active=0 WHERE active=1")
             if not conn.execute(
@@ -293,14 +340,14 @@ def logout(profile=None, network=None, service=None):
         profile = (account() or {}).get("profile")
     if profile is None or not (directory() / "session.sqlite3").exists():
         return
-    with login_lock(profile):
+    with login_lock(profile) as owner:
         if service:
             from .session_state import drop
 
             saved = read(profile=profile, network=network)
             if saved:
                 version, role, data = saved
-                if not save(role, drop(data, service), previous=version):
+                if not save(role, drop(data, service), previous=version, profile=profile, owner=owner):
                     raise CampusError("SESSION_CHANGED", "会话已变更，请重新核验。", 3)
                 with closing(database()) as db, db:
                     db.execute(

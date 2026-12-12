@@ -303,46 +303,74 @@ def fetch(operation, args, saved):
                 raise expired() from None
             raise
 
+    def latest():
+        current = store.read(profile=profile, network=session.network)
+        if (not current or current[1] != role or
+                current[2].get("generation", current[0]) != payload.get("generation", version) or
+                (payload.get("identity") and current[2].get("identity") != payload["identity"]) or
+                site in current[2].get("blocked", [])):
+            state.changed()
+        return current
+
     if site in payload.get("blocked", []):
         raise CampusError("AUTH_REQUIRED", f"已退出该站点，请运行 xjtu auth login --service {site}。", 3)
     with auth.Session(role, state.select(payload, site)) as session, ExitStack() as renewal:
-        def renew_site(gateway=False):
-            nonlocal session, version, payload
-            # 普通读取不持锁。首次授权或失效换票与显式登录互斥，直到核验结果写回。
-            if profile:
-                owner = renewal.enter_context(store.login_lock(profile))
-                current = store.read(metadata=True, profile=profile, network=session.network)
-                if current != (version, role):
-                    raise CampusError("SESSION_CHANGED", "本地会话已被其他进程更新，请核对账号后重新查询。", 3)
-            try:
-                if gateway:
-                    raise expired()
-                auth.authorize(session, site)
-            except CampusError as exc:
-                if exc.code != "AUTH_EXPIRED" or not profile or operation in WRITES_AND_HANDOFFS:
-                    raise
-                version, _, payload = auth.recover(profile, site, session.network, (version,role,payload), owner)
-                session = renewal.enter_context(auth.Session(role, state.select(payload, site)))
+        owner = None
+        gateway = None
 
+        def renew_site(*, gateway_expired=False):
+            nonlocal session, version, payload, owner, gateway
+            if profile and owner is None:
+                owner = renewal.enter_context(store.login_lock(profile, wait=store.LOGIN_WAIT))
+                current = latest()
+                if current[0] != version:
+                    if operation in WRITES_AND_HANDOFFS:
+                        state.changed()
+                    # A concurrent login may already have repaired this exact site.
+                    version, _, payload = current
+                    session = renewal.enter_context(auth.Session(role, state.select(payload, site)))
+                    gateway = auth.verified_gateway(session)
+                    gateway_expired = session.network == "webvpn" and gateway is None
+                    if not gateway_expired and site in session.sites and auth._verified(session, site):
+                        return
+            if not gateway_expired:
+                try:
+                    auth.authorize(session, site)
+                    return
+                except CampusError as exc:
+                    if exc.code != "AUTH_EXPIRED":
+                        raise
+            if not profile or operation in WRITES_AND_HANDOFFS:
+                raise expired()
+            if not gateway_expired and gateway is None and session.network == "webvpn":
+                gateway = auth.verified_gateway(session)
+            version, _, payload = auth.recover(
+                profile, site, session.network, (version, role, payload), owner, gateway=gateway
+            )
+            session = renewal.enter_context(auth.Session(role, state.select(payload, site)))
+
+        renewed = False
         if site == "library" and session.network == "webvpn":
             try:
                 auth.verify_library_gateway(session, profile)
+                gateway = session.snapshot()
             except CampusError as exc:
-                if exc.code != "AUTH_EXPIRED" or not profile or not store.provider(profile):
+                if (exc.code != "AUTH_EXPIRED" or not profile or operation in WRITES_AND_HANDOFFS
+                        or not store.provider(profile)):
                     raise
-                renew_site(True)
+                renew_site(gateway_expired=True)
+                renewed = True
         try:
-            if site not in session.sites:
+            if not renewed and site not in session.sites:
+                renew_site()
+                renewed = True
+            try:
+                result = query(session)
+            except CampusError as exc:
+                if renewed or exc.code != "AUTH_EXPIRED" or operation in WRITES_AND_HANDOFFS:
+                    raise
                 renew_site()
                 result = query(session)
-            else:
-                try:
-                    result = query(session)
-                except CampusError as exc:
-                    if exc.code != "AUTH_EXPIRED" or operation in WRITES_AND_HANDOFFS:
-                        raise
-                    renew_site()
-                    result = query(session)
         except (requests.ConnectionError, requests.Timeout):
             if site == "library" and session.network == "direct" and operation not in WRITES_AND_HANDOFFS:
                 raise CampusError(
@@ -365,10 +393,13 @@ def fetch(operation, args, saved):
             updated = state.updated(payload, session, site)
             if not dirty and payload.get("scoped") and all(payload.get(k)==updated.get(k) for k in ("term","term_date","identity")):
                 store.touch(version,site,updated["checked"][site])
-            elif updated != payload and not store.save(role, updated, previous=version):
+            elif updated != payload and not store.save(role, updated, previous=version, profile=profile, owner=owner):
                 if operation in WRITES_AND_HANDOFFS:
                     raise CampusError("ACTION_UNVERIFIED", "办理期间会话改变，请先核对结果。", 4)
-                state.changed()
+                if not profile or owner:
+                    state.changed()
+                # Never replace a newer login with incidental cookie updates from a reader.
+                latest()
         return result
 
 

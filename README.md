@@ -42,6 +42,8 @@ xjtu todo
 xjtu agenda --next 7 --include lectures --include fairs --export-ics week.ics
 ```
 
+同一别名同时执行普通登录或查询时，需要登录的进程最多等待 150 秒，再读取并核验已更新的会话。不同别名可同时登录。强制登录、重新绑定凭据和退出遇到占用时会提示稍后再试。WebVPN 网关已核验时，只补做目标站点需要的认证。
+
 不运行后台保活。验证码、手机确认、身份不匹配或密码验证失败会中断自动恢复。核对凭据后重新绑定即可。只想清除密码授权时用 `xjtu auth forget`。只退出考勤时用 `xjtu auth logout --service attendance`，再次使用该站前运行 `xjtu auth login --service attendance`。完整退出会清除本地会话、缓存和绑定，外部凭据文件由本人管理。
 
 **升级说明**　0.4 首次使用时在事务内升级认证库到 v4，旧版程序无法打开新版库。默认目录为 Linux/macOS 的 `~/.local/state/xjtu-agent` 和 Windows 的 `%LOCALAPPDATA%\XJTUAgent`，也可以单独指定 `XJTU_STATE_DIR`。升级前先退出旧版进程。需要回退时使用独立状态目录重新登录。旧会话缺乏可核验身份时，用 `--profile campus` 建立新别名。POSIX 依赖目录和文件权限保护数据，Windows 沿用 DPAPI 保护会话载荷。不要共享数据库。

@@ -334,6 +334,12 @@ def dispatch(args, mock, today):
             args.profile = (store.account() or {}).get("profile")
         saved = None if op == "login" or public or not args.profile else store.read(profile=args.profile, network=args.network)
         if op != "login" and not public and not saved:
+            store.wait_for_login(args.profile or "default")
+            if not args.profile:
+                args.profile = (store.account() or {}).get("profile")
+            if args.profile:
+                saved = store.read(profile=args.profile, network=args.network)
+        if op != "login" and not public and not saved:
             option = f" --profile={args.profile}" if args.profile else ""
             if args.network:
                 option += f" --network {args.network}"

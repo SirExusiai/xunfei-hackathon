@@ -143,14 +143,14 @@ class Recovery(ExtensionCase):
         self.logins = []
 
     def verify(self, session, site):
-        self.assertTrue(session.cookies.get("site", domain=site + ".invalid"))
+        self.assertTrue(session.cookies.get("site", domain="webvpn.xjtu.edu.cn" if site == "gateway" else site + ".invalid"))
 
     def grant(self, session, site, interactive=False, **kwargs):
         if not interactive:
             raise expired()
         session.login_id = credentials.fingerprint(self.identity)
         self.logins.append(site)
-        session.cookies.set("site", "ok", domain=site + ".invalid")
+        session.cookies.set("site", "ok", domain="webvpn.xjtu.edu.cn" if site == "gateway" else site + ".invalid")
         session.sites.add(site)
 
     def test_qr_password_and_ten_switches(self):
@@ -300,3 +300,42 @@ class Recovery(ExtensionCase):
         with patch.object(store.time, "time", return_value=9_999_999_999):
             self.assertEqual(get(), [3])
         self.assertEqual(loader.call_count, 3)
+
+    def test_renewal_reloads_completed_login_and_rejects_replaced_profile(self):
+        self.invoke(["auth", "login", "--env-file", str(self.pw)])
+        stale = store.read()
+        self.invoke("lms courses".split())
+        args = SimpleNamespace(profile="default", network="direct")
+        with patch.object(auth, "authorize") as grant:
+            self.assertEqual(live.fetch("courses", args, stale), [])
+            grant.assert_not_called()
+            self.invoke("auth logout --service lms".split())
+            with self.assertRaises(CampusError) as blocked:
+                live.fetch("courses", args, stale)
+            self.assertEqual(blocked.exception.code, "SESSION_CHANGED")
+            self.invoke("auth logout".split())
+            store.save("undergrad", dict(network="direct", sites=["lms"], identity=stale[2]["identity"]))
+            with self.assertRaises(CampusError) as replaced:
+                live.fetch("courses", args, stale)
+            self.assertEqual(replaced.exception.code, "SESSION_CHANGED")
+            grant.assert_not_called()
+
+    def test_reader_does_not_overwrite_login(self):
+        self.invoke("auth login --qr".split())
+        saved = store.read()
+
+        def rotate(api, args):
+            api.session.cookies.set("rotate", "old", domain="jwxt.xjtu.edu.cn")
+            return []
+
+        with store.login_lock("default"), patch.object(live.LiveCampus, "exams", rotate):
+            self.invoke("exams list".split())
+        self.assertEqual(store.read(), saved)
+
+    def test_webvpn_recovery_only_authenticates_missing_site(self):
+        self.invoke(["auth", "login", "--network", "webvpn", "--env-file", str(self.pw)])
+        self.invoke("lms courses".split())
+        self.invoke("auth login --service attendance".split())
+        with patch.object(live.LiveCampus, "booking", return_value=None):
+            self.invoke("library booking".split())
+        self.assertEqual(self.logins, ["gateway", "academic", "lms", "attendance", "library"])
