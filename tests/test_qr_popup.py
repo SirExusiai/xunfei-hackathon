@@ -33,6 +33,29 @@ class QRPopupTests(ExtensionCase):
         self.driver = Mock()
         self.driver.get_qrcode_image.return_value = b"fixture-image"
 
+    def test_gui_challenges_and_sms_consent(self):
+        self.driver._already_authenticated_response = self.driver._safety_verify_response = None
+        mfa = Mock()
+        state = auth.LoginState
+        self.enterContext(patch.object(auth, "NewLogin", return_value=self.driver))
+        with auth.Session("undergrad", {"ua": "fixture"}) as session:
+            session.gui, session.remember = True, False
+            self.driver.login.side_effect = [(state.REQUIRE_MFA, mfa)]
+            cancel = CampusError("CANCELLED", "取消", 130)
+            with patch.object(auth.password_popup, "ask", side_effect=[("demo", "pw"), cancel]):
+                with self.assertRaises(CampusError):
+                    auth.authorize(session, "academic", interactive=True)
+            mfa.send_verify_code.assert_not_called()
+            self.driver.login.side_effect = [(state.REQUIRE_CAPTCHA, None), (state.REQUIRE_MFA, mfa),
+                                             (state.SUCCESS, None)]
+            with patch.object(auth.password_popup, "ask",
+                              side_effect=[("demo", "pw"), ("abcd",), (), ("000000",)]) as ask:
+                auth.authorize(session, "academic", interactive=True)
+            self.assertEqual([c.args[0] for c in ask.call_args_list], ["password", "captcha", "confirm", "sms"])
+            self.assertEqual(self.driver.login.call_args_list[-2].kwargs["jcaptcha"], "abcd")
+            mfa.send_verify_code.assert_called_once()
+            mfa.verify_phone_code.assert_called_once_with("000000")
+
     def test_agent_without_tty_scans_gateway_once_and_saves_verified_library(self):
         cas = "https://login.xjtu.edu.cn/cas/login"
         target = auth.vpn_url(auth.LIBRARY_LOGIN_URL)

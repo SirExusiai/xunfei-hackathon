@@ -142,6 +142,32 @@ class CardAuth(ExtensionCase):
         self.assertEqual(self.invoke(["card", "balance"])["data"]["balance_cents"], 0)
         self.assertEqual((self.exchanges, self.queries), (1, 2))
 
+    def test_gui_card_password_no_terminal_or_persistence(self):
+        self.entry = "password"
+        cmd = "auth login --service card --gui".split()
+        with patch("sys.stdin", None), patch.object(auth.password_popup, "ask",
+                return_value=("fixture-user", "fixture-password")) as ask, \
+                patch.object(auth.NewLogin, "encrypt_password", return_value="encrypted"):
+            result = self.invoke(cmd)
+            self.assertTrue(result["data"]["verified"])
+            self.assertTrue(self.invoke(cmd)["data"]["reused"])
+            ask.assert_called_once_with("password", "card", "direct", remember=False)
+        self.assertNotIn("fixture-password", str((result, store.read())))
+        self.assertIsNone(store.provider("default"))
+
+    def test_gui_failure_preserves_login(self):
+        saved = self.save()
+        self.entry = "password"
+        cmd = "auth login --profile 本科 --service card --gui --force".split()
+        for option in (["--qr"], ["--env-file", "unused"]):
+            self.invoke(cmd + option, 2)
+        with patch.object(auth.password_popup, "ask", side_effect=auth.CampusError("CANCELLED", "取消", 130)):
+            self.invoke(cmd, 130)
+        with patch.dict("sys.modules", tkinter=None):
+            self.assertIn("Tkinter", self.invoke(cmd, 3)["error"]["message"])
+        self.assertEqual(store.read(), saved)
+        self.assertEqual(self.exchanges, 0)
+
     def test_expiry_messages_do_not_disclose_server_response(self):
         for message in ("未登录", "已在其他设备登录"):
             with self.subTest(message=message):

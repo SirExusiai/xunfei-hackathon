@@ -67,6 +67,7 @@ def build_parser():
     auth = commands(sub(top, "auth", "管理校园身份认证"), "认证命令")
     login = sub(auth, "login", "先核验并复用已有会话，必要时登录", "login")
     login.add_argument("--force", action="store_true", help="跳过会话复用，核验同一账号后更新目标站点")
+    login.add_argument("--gui", action="store_true", help="需要密码时在本机窗口输入账号、密码和验证码")
     login.add_argument("--role", choices=["undergrad", "graduate"], help="本科生 undergrad 或研究生 graduate；已有别名沿用原身份，新别名默认本科")
     method = login.add_mutually_exclusive_group()
     method.add_argument("--captcha", action="store_true", help="首次提交即显示图形验证码")
@@ -209,6 +210,8 @@ def prepare(args, today):
         raise invalid("楼层码无效，请运行 library floors。")
     if op=="forget" and args.network:
         raise invalid("凭据按账号保存，auth forget 不接受 --network。")
+    if op == "login" and args.gui and (args.qr or args.env_file is not None):
+        raise invalid("--gui 不能与 --qr 或 --env-file 同用。")
     if op == "login" and args.fix_permissions and not args.env_file:
         raise invalid("--fix-permissions 必须与 --env-file 一起使用。")
     if op == "login" and args.qr:
@@ -450,11 +453,13 @@ def card_login_error(args, error):
     if error.code not in {"AUTH_REQUIRED", "AUTH_EXPIRED", "INTERACTION_REQUIRED", "UNSUPPORTED"}:
         return error
     op = args.operation
+    if getattr(args, "gui", False) and error.code == "INTERACTION_REQUIRED":
+        return error
     if not (op in {"balance", "transactions"} or (op == "recharge" and args.wait)
             or (op in {"login", "auth_status"} and args.service == "card")):
         return error
     option = f" --profile={args.profile}" if args.profile else ""
-    command = f"xjtu auth login --service card --network direct{option}"
+    command = f"xjtu auth login --service card --network direct{option}，需要密码窗口时加 --gui"
     if error.code == "UNSUPPORTED" or args.network == "webvpn":
         return unavailable(f"校园卡仅支持直连，不支持单独扫码。请本人在交互终端运行 {command}。")
     return CampusError(error.code, "教务扫码后，校园卡仍可能需要单独验证。"
