@@ -12,6 +12,7 @@ from . import auth, learning, store, session_state as state
 from .campus_services import CampusServices, public_query
 from .exports import save_file
 from .service_actions import ServiceActions
+from .action_cli import WRITES_AND_HANDOFFS
 from .upstream.qms import QMSError
 from .upstream.venue import VenueAPIError, VenueBookingTimeError
 from .core import CampusError, clock, days, expired, invalid, lesson, local_timestamp, unavailable
@@ -238,7 +239,6 @@ class LiveCampus(CampusServices, ServiceActions):
         raise CampusError("ACCESS_DENIED", "该回放没有允许下载的指定轨道。", 5)
 
 
-WRITES_AND_HANDOFFS = {"evaluate", "reserve", "cancel_seat", "set_campus", "venue_cancel", "homework_submit", "recharge", "venue_book", "venue_pay"}
 FITNESS_STAGES = {
     urlsplit(auth.FITNESS_LOGIN_URL).path: "登录入口",
     urlsplit(auth.FitnessLaunch.USER_INFO_URL).path: "会话初始化",
@@ -284,6 +284,10 @@ def fetch(operation, args, saved):
         raise unavailable("此命令依赖本科教务系统，当前研究生身份缺少已核实的对应接口。")
 
     def query(session):
+        if operation in WRITES_AND_HANDOFFS or operation == "preview":
+            args.action_network = session.network
+            args.action_identity = (role, payload.get("identity"), payload.get("generation", version))
+            args.action_version = version
         if profile and payload.get("scoped"):
             session.cache_context = (profile, session.network, version)
         session.identity = payload.get("identity") or profile
@@ -298,7 +302,8 @@ def fetch(operation, args, saved):
                 try:
                     return LiveCampus(session).homework_submit(args)
                 finally:
-                    store.flush_cache(profile, session.network)
+                    if getattr(args, "write_started", False):
+                        store.clear_learning(profile, session.network)
             return getattr(LiveCampus(session), operation)(args)
         except ServerError as exc:
             if str(exc.code) == "401":
@@ -396,7 +401,7 @@ def fetch(operation, args, saved):
             if not dirty and payload.get("scoped") and all(payload.get(k)==updated.get(k) for k in ("term","term_date","identity")):
                 store.touch(version,site,updated["checked"][site])
             elif updated != payload and not store.save(role, updated, previous=version, profile=profile, owner=owner):
-                if operation in WRITES_AND_HANDOFFS:
+                if getattr(args, "write_started", False) or getattr(args, "waiting_for_record", False):
                     raise CampusError("ACTION_UNVERIFIED", "办理期间会话改变，请先核对结果。", 4)
                 if not profile or owner:
                     state.changed()
@@ -406,6 +411,8 @@ def fetch(operation, args, saved):
 
 
 def run(operation, args, saved=None):
+    # Keep the conservative error contract for legacy one-shot confirmations.
+    direct = operation in WRITES_AND_HANDOFFS and getattr(args, "confirm", False)
     try:
         if operation == "login":
             return auth.login(args)
@@ -425,7 +432,7 @@ def run(operation, args, saved=None):
                     "FITNESS_UNAVAILABLE",
                     f"校方体测{stage}暂时不可用（HTTP {exc.response.status_code}），请稍后再试，无需重复登录。", 4,
                 ) from None
-        if operation in WRITES_AND_HANDOFFS and exc.response is not None and exc.response.status_code >= 500:
+        if (direct or getattr(args, "waiting_for_record", False)) and exc.response is not None and exc.response.status_code >= 500:
             raise CampusError("ACTION_UNVERIFIED", "学校服务异常，请先核对办理记录再重试。", 4) from None
         raise CampusError("UPSTREAM_ERROR", "校园站点返回 HTTP 错误。", 4) from None
     except VenueBookingTimeError as exc:
@@ -435,7 +442,7 @@ def run(operation, args, saved=None):
     except QMSError:
         raise CampusError("UPSTREAM_ERROR", "学校评教系统未接受操作，请核对问卷要求和登录状态。", 4) from None
     except requests.RequestException:
-        if operation in WRITES_AND_HANDOFFS:
+        if direct or getattr(args, "waiting_for_record", False):
             raise CampusError("ACTION_UNVERIFIED", "连接中断，请先核对学校记录，再决定是否重试。", 4) from None
         raise CampusError("NETWORK_ERROR", "校园站点连接失败，请检查校园网或校方 VPN。", 4) from None
     except ServerError as exc:

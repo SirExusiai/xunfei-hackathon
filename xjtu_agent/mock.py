@@ -181,8 +181,9 @@ class MockCampus:
 
     def archive_activities(self, course_id):
         args = SimpleNamespace(course_id=course_id)
-        tasks = [dict(type="homework", **r) for r in self.assignments(args)]
-        return tasks + [dict(type="lesson", **r) for r in self.replays(args)]
+        updated = "2026-12-01T10:00:00+08:00"
+        tasks = [dict(type="homework", updated_at=updated, **r) for r in self.assignments(args)]
+        return tasks + [dict(type="lesson", updated_at=updated, **r) for r in self.replays(args)]
 
     def archive_uploads(self, aid):
         return self.assignment(SimpleNamespace(assignment_id=aid))["attachments"]

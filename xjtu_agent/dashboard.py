@@ -277,7 +277,8 @@ def site_status(record, network, mock):
         elif not mock and net in record.get("networks", []):
             saved = store.read(profile=record["profile"], network=net)
             data = saved[2] if saved else {}
-        for site in HOSTS:
+        # 网关是 WebVPN 的独立会话，不属于业务站点的 Cookie 域表。
+        for site in (("gateway", *HOSTS) if net == "webvpn" else HOSTS):
             if net == "webvpn" and site in ("card", "fitness", "venue"):
                 continue
             state = "blocked" if site in data.get("blocked", []) else (

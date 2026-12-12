@@ -327,7 +327,7 @@ class VenueUtil:
 
     def cancel_order(self, orderid: str) -> dict:
         """取消订单。返回 {result, message}。"""
-        r = self._request("POST", "/web/order/delorder.html", data={
+        r = self._request("POST", "/web/order/delorder.html", allow_redirects=False, data={
             "orderid": str(orderid), "json": "true",
         }, headers={
             "Referer": f"{self.BASE_URL}/web/yyuser/searchorder.html",

@@ -68,18 +68,18 @@
 | `xjtu notices subscribe --keyword 考试` | 保存订阅。`subscriptions` 列出编号，`unsubscribe 编号` 删除。首次检查投递所查页中全部匹配项 |
 | `xjtu notices poll`、`xjtu notices watch --interval 300` | 单次检查或持续前台检查。新增通知写入终端 stderr。poll 的 data 为本轮新增，watch 退出时返回轮数与投递数。按订阅与链接去重 |
 | `xjtu notices subscribe --source courses --keyword 调课 --webhook-env XJTU_NOTICE_URL` | 从指定环境变量读取用户授权的 HTTPS Webhook，POST JSON 含 text 与 notice。确认接收端与公开内容后再启用。Mock 不发外部请求；接收端宜按 notice.url 去重 |
-| `xjtu library reserve --area 区域码 --seat 座位号 --confirm` | 确认后预约；换掉现有预约需再加 --swap。`library cancel --seat 座位号 --confirm` 取消 |
-| `xjtu library layout --area 区域码`、`xjtu library campus` | 查看座位坐标和状态，或当前账号的图书馆校区。确认后用 `library set-campus east --confirm` 切换校区，east/west/inno 对应兴庆、雁塔、创新港 |
+| `xjtu library reserve --area 区域码 --seat 座位号 --preview` | 核对区域和座位。换座时加 --swap。取消先用 `library cancel --seat 座位号 --preview` |
+| `xjtu library layout --area 区域码`、`xjtu library campus` | 查看座位坐标和状态，或当前账号的图书馆校区。用 `library set-campus east --preview` 预览切换校区，east/west/inno 对应兴庆、雁塔、创新港 |
 | `xjtu library manage --open` | 到馆后打开本人预约页，按页面提供的签到、暂离或返回按钮办理 |
 | `xjtu venues list`、`xjtu venues slots --venue-id 1 --date 2026-12-14` | 查体育场馆及可订时段。场馆使用直连，必要时 `auth login --service venue` |
 | `xjtu venues book --venue-id 1 --open --wait 180` | 在官方页面选择时段、完成滑块及确认；CLI 等待并返回该场馆新出现的本人订单。省略 --wait 只返回办理入口 |
-| `xjtu venues orders`、`xjtu venues cancel 订单编号 --confirm` | 查订单及学校记录的状态，按编号取消 |
+| `xjtu venues orders`、`xjtu venues cancel 订单编号 --preview` | 查订单，按编号核对要取消的场次、价格和状态 |
 | `xjtu venues pay 订单编号 --open --wait 180` | 打开本人预订中订单的官方支付页；本人核对金额并付款。--wait 复核同一订单的新状态。付款凭证以支付渠道为准 |
 | `xjtu evaluations list` | 列出本人待评和已评的本科 QMS 问卷。可用 `auth login --service qms` 单独验证 |
-| `xjtu evaluations preview 问卷编号 --percent 85 --comment "本人评语"` | 逐题核对 review 中的题干、选项、分值及评语。单选与矩阵按实际分值范围插值后取最近项。多选、缺分、同分或等距时请本人到学校页面选择。经本人确认，用相同参数调用 `evaluations submit` 并加 --confirm |
+| `xjtu evaluations preview 问卷编号 --percent 85 --comment "本人评语"` | 逐题核对 review 中的题干、选项、分值及评语。单选与矩阵按实际分值范围插值后取最近项。多选、缺分、同分或等距时请本人到学校页面选择。经本人确认，用相同参数调用 `evaluations submit` 并加 --confirm --preview-id 预览编号 |
 | `xjtu card recharge --open --amount 20.00 --wait 180` | 进入校方充值说明，在移动交通大学完成支付。查找本人新出现、金额吻合的充值或圈存流水。在未核对时只返回 requires_user_action |
 | `xjtu lms assignments submit 201 --open` | 在已发布作业的学校页面办理；在自己的浏览器中使用同一账号。提交后用 `lms assignments show 201` 核对状态 |
-| `xjtu lms assignments submit 201 --file 实验报告.pdf --confirm` | 使用真实校园会话在浏览器中上传本人选定的文件并提交，支持重复传 --file。仅适用于明确未交作业。先安装 `python -m pip install ".[live,browser]"`，再运行 `python -m playwright install chromium` |
+| `xjtu lms assignments submit 201 --file 实验报告.pdf --preview` | 核对作业、文件名、大小和 SHA-256。支持重复传 --file。仅适用于明确未交作业。实际提交需安装 `python -m pip install ".[live,browser]"` 和 `python -m playwright install chromium` |
 | `xjtu lms archive --course-id 102 --output 课程.zip` | 归档指定课程。改用 --all 可一次归档本人全部课程。ZIP 包含 manifest.json、已发布资料、作业所附可下载文件及可下载回放；清单标记受限文件和仅有元数据的活动。目标须为新文件。--dry-run 只读元数据，可省略 --output。--materials-only 仅资料，--skip-video 跳过回放和常见视频附件。--max-bytes 限制资源字节数，--resume 按文件恢复。检查清单中的 restricted、unknown_size、over_limit 和 skipped_video |
 
 若用户从任课教师或校方通知确认了个人课次的变更，可用 `schedule today/tomorrow/week/term --changes-file 调课.json`。文件使用 UTF-8。下面的示例将同一节课从周一移到周二；每种 action 也可单独使用。结果的 meta.user_adjustments 标明使用了本人提供的调整，meta.conflicts 列出变更后重叠的课次、日期和节次。
@@ -91,7 +91,22 @@
 ]
 ```
 
-真实办理需要核对账号、对象和具体内容。收到 ACTION_UNVERIFIED，应先查座位预约、场馆订单、评教、作业或校园卡流水。禁止自动重试状态未知的写入。CONFIRMATION_REQUIRED 表示还需要用户授权。Webhook 投递失败返回 DELIVERY_FAILED。
+### 确认和回执
+
+1. 先用上表的预览命令加 `--json`。展示 `data.target` 或评教逐题答卷，以及 `meta.action` 中的别名、实际网络和影响。预览不上传文件、不提交业务。每个账号和网络下，同一操作的新预览会替换旧编号，评教按问卷区分。
+2. 本人明确同意后，固定同一别名和网络，将 `--preview` 换为 `--confirm --preview-id 预览编号`，编号取自 `meta.action.preview_id`。评教改用 submit。编号十分钟有效，一次确认后失效。旧脚本可在没有待核对预览时单独传 --confirm，评教仍强制预览。Agent 始终携带编号。
+3. 读取成功的 `meta.action` 或失败的 `error.action`。mode 为 direct 或 handoff，retryable 为 false 时禁止自动重放。按 next_step 处理。必要时核对账号和网络，再用 verify_command 只读复查。同一次操作出现超时，不得以重新预览为由再次发送。
+
+| action.status | 可以向用户报告的结论 |
+| --- | --- |
+| preview | 只完成预览，请本人核对 |
+| requires_user_action | 需要确认、认证或本人在校方页面继续办理。页面已打开不代表办成 |
+| record_found | 只报告 evidence 涵盖的订单变化、新订单或同额新流水，支付凭证由本人核实 |
+| verified | 校方记录与目标一致。作业仅核验提交状态，场馆取消不代表已退款 |
+| failed | 操作失败，参考错误码和原因。AREA_UNVERIFIED 表示未提交预约 |
+| unverified | 结果未确认，先复查，不重复办理 |
+
+CONFIRMATION_REQUIRED 表示缺少本人确认。PREVIEW_CHANGED 需重新核对。Webhook 投递失败返回 DELIVERY_FAILED。
 
 ## 0.4 跨站查询和账号管理
 
@@ -109,6 +124,9 @@
 
 ### 站点和查询完整性
 
-- `auth status --all` 离线列出各网络站点。session 为 saved、absent 或 blocked（本人已退出），checked 是最近核验时间，verified 为 null。批量联网核验使用 `auth refresh`。
+- `xjtu schema --json` 返回当前版本的命令树，`xjtu schema lms archive --json` 返回单条说明。path 是分词后的命令路径。全局选项 global_options 可放在任一级。parameters 的 required 表示解析时必填，另检查 constraints 中的互斥、条件必填和范围。policy 的 conditions 覆盖默认值，区分登录、校园写入、本人确认、校方页面接手、本地文件或设置变更和外部投递。会话和查询缓存不计入业务写入。
+
+- `auth status --all` 离线列出各网络站点。WebVPN 单列 gateway，保留网关会话不代表已登录各站。session 为 saved、absent 或 blocked（本人已退出），checked 为已知核验时间或 null，verified 为 null。批量联网核验使用 `auth refresh`。
 - 作业列表的 `--due-from` 和 `--due-to` 按上海日期筛选，均包含边界。无截止时间使用 `--undated`，提交状态未知使用 `--unknown`。未提交并不表示允许补交。
-- 日程、待办、自习空间、作业列表和通知轮询返回 meta.complete。为 false 时检查 data.errors、meta.failed_courses、meta.failed_sources 和 meta.unmapped_courses，不要将部分结果当成全部记录。
+- 日程、待办、自习空间、课程、作业列表和通知轮询返回 meta.complete。为 false 时检查 data.errors、meta.failed_courses、meta.failed_sources 和 meta.unmapped_courses。学期未知的课程在全量列表中 term 为 null，按 meta.next_step 不带 --term 补查课程和作业。
+- 归档恢复仅复用权限、文件信息、活动更新时间和本地校验均通过的文件。缺少更新时间会重新下载。校方未更新元数据时无法识别同大小替换，去掉 --resume 可强制重新下载。

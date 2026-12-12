@@ -44,14 +44,14 @@ class Library:
 
     # ---- 请求封装 ----
 
-    def _get(self, url: str, ajax: bool = False, timeout: int = 15) -> requests.Response:
+    def _get(self, url: str, ajax: bool = False, timeout: int = 15, *, allow_redirects=True) -> requests.Response:
         headers = {}
         if ajax:
             headers = {
                 "X-Requested-With": "XMLHttpRequest",
                 "Accept": "application/json, text/javascript, */*; q=0.01",
             }
-        return self.session.get(url, headers=headers, timeout=timeout)
+        return self.session.get(url, headers=headers, timeout=timeout, allow_redirects=allow_redirects)
 
     def _parse_json(self, body: str) -> dict[str, Any]:
         if not (body.lstrip().startswith("{") or body.lstrip().startswith("[")):
@@ -117,13 +117,17 @@ class Library:
                              state=int(value[4]), available=int(value[4]) == 2))
         return rows
 
-    def campus(self, target=None):
+    def campus(self, target=None, *, before_write=None):
         url = BASE_URL + "/modify"
         tree = lxml_html.fromstring(self._get(url).text)
         options = tree.xpath("//select[@id='rplace']/option[@selected]/@value")
         if len(options) != 1 or options[0] not in CAMPUS_FLOORS:
             raise CampusError("UPSTREAM_FORMAT", "无法识别图书馆当前校区。", 4)
-        if target is None or target == options[0]:
+        if target is None:
+            return dict(campus=options[0])
+        if target == options[0]:
+            if before_write and (preview := before_write(dict(current=options[0], campus=target))):
+                return preview
             return dict(campus=options[0])
         data = dict(rplace=target, subit="确认")
         for key, xpath in (("csrf_token", "//input[@name='csrf_token']/@value"),
@@ -132,8 +136,13 @@ class Library:
             if len(values) != 1:
                 raise CampusError("UPSTREAM_FORMAT", "学校校区设置表单与预期不符。", 4)
             data[key] = values[0]
-        self.session.post(url, data=data, timeout=20).raise_for_status()
-        updated = self.campus()
+        if before_write and (preview := before_write(dict(current=options[0], campus=target))):
+            return preview
+        self.session.post(url, data=data, timeout=20, allow_redirects=False).raise_for_status()
+        try:
+            updated = self.campus()
+        except (CampusError, requests.RequestException, ParserError, ValueError):
+            raise CampusError("ACTION_UNVERIFIED", "未能核实修改后的校区，请先查询 library campus。", 4) from None
         if updated["campus"] != target:
             raise CampusError("ACTION_UNVERIFIED", "学校尚未显示目标校区，请先查询 library campus。", 4)
         return updated
@@ -177,14 +186,14 @@ CONFIRM_RE = re.compile(r"showConfirmModal\('[^']*', '(\w+)', '(\d+)'\)")
 def _submit_and_check(api, url):
     """校方的预约和取消使用 GET。发出后只复查，不能因会话失效或响应异常而重放。"""
     try:
-        response = api._get(url)
+        response = api._get(url, allow_redirects=False)
         response.raise_for_status()
         return api.get_my_booking(), response.text
     except (CampusError, requests.RequestException, ParserError, ValueError):
         raise CampusError("ACTION_UNVERIFIED", "操作结果未确认，请先查 library booking，勿重复提交。", 4) from None
 
 
-def reserve_seat(api, area, seat, swap):
+def reserve_seat(api, area, seat, swap, *, before_write=None):
     current = api.get_my_booking()
     if current and not swap:
         raise invalid("已有座位预约。如需换座，核对目标后使用 --swap。")
@@ -197,6 +206,10 @@ def reserve_seat(api, area, seat, swap):
     expected = [floor[area] for floor in names if area in floor]
     if len(expected) != 1 or not expected[0] or sum(list(floor.values()).count(expected[0]) for floor in names) != 1:
         raise CampusError("AREA_UNVERIFIED", "无法唯一确定区域名称，未发送预约。", 4)
+    if before_write:
+        target = dict(campus=campus, area=area, area_name=expected[0], seat_id=seat, swap=swap, current=current)
+        if preview := before_write(target):
+            return preview
     endpoint = "/updateseat/" if current and swap else "/seat/"
     url = f"{BASE_URL}{endpoint}?kid={quote(seat, safe='')}&sp={quote(area, safe='')}"
     result, body = _submit_and_check(api, url)
@@ -220,7 +233,7 @@ def reserve_seat(api, area, seat, swap):
     raise CampusError("ACTION_UNVERIFIED", "学校未确认目标座位，请先查询 library booking。", 4)
 
 
-def cancel_seat(api, seat):
+def cancel_seat(api, seat, *, before_write=None):
     page = api._get(f"{BASE_URL}/my/")
     current, tree = api._parse_booking_page(page.text)
     if not current or current["seat_id"] != seat:
@@ -235,7 +248,10 @@ def cancel_seat(api, seat):
     ids = {key for action, key in pairs if action == "cancel"}
     if len(ids) != 1:
         raise CampusError("ACCESS_DENIED", "该预约当前未提供取消操作。", 5)
-    remaining, _ = _submit_and_check(api, f"{BASE_URL}/my/?cancel=1&ri={ids.pop()}")
+    booking_id = ids.pop()
+    if before_write and (preview := before_write(current, booking_id)):
+        return preview
+    remaining, _ = _submit_and_check(api, f"{BASE_URL}/my/?cancel=1&ri={booking_id}")
     if remaining is not None:
         raise CampusError("ACTION_UNVERIFIED", "取消后仍有有效预约，请先核对当前状态。", 4)
     return dict(seat_id=seat, status="cancelled")

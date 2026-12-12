@@ -5,6 +5,9 @@ import webbrowser
 from .core import CampusError, invalid, parse_date
 
 NEWS = {"sources", "news", "changes", "subscribe", "unsubscribe", "subscriptions", "poll", "watch"}
+DIRECT_WRITES = {"evaluate", "reserve", "cancel_seat", "set_campus", "venue_cancel"}
+HANDOFFS = {"library_manage", "venue_book", "venue_pay", "recharge"}
+WRITES_AND_HANDOFFS = DIRECT_WRITES | HANDOFFS | {"homework_submit"}
 SERVICES = {"reserve", "cancel_seat", "library_manage", "layout", "campus", "set_campus", "evaluations", "preview", "evaluate", "venues", "slots",
             "orders", "venue_book", "venue_pay", "venue_cancel", "homework_submit"}
 
@@ -14,8 +17,12 @@ def wait_option(node):
 
 
 def register(sub, commands, top, schedule, library, card, lms, tasks):
-    def consent(node):
-        node.add_argument("--confirm", action="store_true", help="确认已核对目标与内容，执行写入")
+    def consent(node, *, separate_preview=False):
+        mode = node.add_mutually_exclusive_group()
+        if not separate_preview:
+            mode.add_argument("--preview", action="store_true", help="只读核对目标和影响，生成十分钟内有效的一次性预览编号")
+        mode.add_argument("--confirm", action="store_true", help="本人已核对目标与内容，执行一次写入")
+        node.add_argument("--preview-id", metavar="预览编号", help="与 --confirm 同用，绑定刚核对的预览")
     def visit(node):
         node.add_argument("--open", action="store_true", help="打开学校官方页面供本人办理")
     def pages(node):
@@ -65,7 +72,7 @@ def register(sub, commands, top, schedule, library, card, lms, tasks):
         node.add_argument("--percent", required=True, type=float, help="本人选定的评分比例，0 至 100")
         node.add_argument("--comment", required=True, help="本人拟提交的评语")
         if name == "submit":
-            consent(node)
+            consent(node, separate_preview=True)
 
     group = commands(sub(top, "venues", "体育场馆和订单"), "场馆命令")
     sub(group, "list", "查询场馆及编号", "venues")
@@ -117,9 +124,14 @@ def validate(args, today):
             raise invalid("--max-bytes 必须为正整数。")
         if args.resume and args.dry_run:
             raise invalid("--dry-run 不使用 --resume。")
-    if op in {"evaluate", "reserve", "cancel_seat", "set_campus", "venue_cancel"} or (op == "homework_submit" and args.file):
-        if not args.confirm:
-            raise CampusError("CONFIRMATION_REQUIRED", "请核对本次操作对象和内容，再加 --confirm 执行。", 2)
+    if op == "homework_submit" and not args.file and (args.preview or args.preview_id is not None or args.confirm):
+        raise invalid("作业预览和确认仅用于 --file 提交。页面办理请省略确认参数。")
+    if op in DIRECT_WRITES or (op == "homework_submit" and args.file):
+        if args.preview_id is not None and (not args.confirm or not re.fullmatch("[0-9a-f]{32}", args.preview_id)):
+            raise invalid("请将预览返回的 --preview-id 与 --confirm 一起使用。")
+        if not args.confirm and not getattr(args, "preview", False):
+            hint = "evaluations preview" if op == "evaluate" else "--preview"
+            raise CampusError("CONFIRMATION_REQUIRED", f"请先用 {hint} 核对，再由本人确认后加 --confirm 和 --preview-id 执行。", 2)
     if op in {"preview", "evaluate"} and (not 0 <= args.percent <= 100 or not args.comment.strip()):
         raise invalid("评分须在 0–100 之间，评语不能为空。")
     if op == "subscribe" and args.webhook_env and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", args.webhook_env):

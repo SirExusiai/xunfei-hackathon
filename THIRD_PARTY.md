@@ -1,5 +1,9 @@
 # 源码归属与分发
 
+2026-12-12，调整源自 XJTUToolBox 的 `xjtu_agent/upstream/library/seats.py`，在实际预约、取消和修改校区前提供只读预览及确认核对。该模块和 `upstream/qms.py`、`upstream/venue.py` 的业务写请求停用自动重定向，避免重放。
+
+2026-12-12，调整源自 XJTUToolBox 的 `xjtu_agent/upstream/lms/lms.py` 和 `models.py`，保留缺少学期等可选信息的可见课程。
+
 0.4 调整上游教务用户信息投影、考勤课程名保留和图书馆预约区域核验。扩展的只读服务数据来自[学生就业网](https://job.xjtu.edu.cn/)、[学术资源平台](https://meeting.xjtu.edu.cn/)、[网信中心](https://nic.xjtu.edu.cn/xsfw.htm)和[后勤保障部](https://hq.xjtu.edu.cn/)。校方系统可能调整页面和访问范围。
 
 2026-12-12，调整源自 XJTUToolBox 的 `xjtu_agent/upstream/fitness/score.py`，为体测学年查询增加一次有条件的重试，识别校方明确返回的学年成绩空记录。CLI 保留体测站点的 HTTP 5xx 状态并说明失败环节。

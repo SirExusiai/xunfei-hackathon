@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from . import store
+from . import actions, store
 from .core import invalid
 
 
@@ -29,15 +29,26 @@ DEFAULT_BOOKING = dict(seat_id="A02", area="演示阅览区", status="已预约"
 
 
 def change_seat(args):
-    def change(current):
-        if args.operation == "cancel_seat":
-            if not current or current["seat_id"] != args.seat:
-                raise invalid("当前预约与指定座位不符。")
-            return None
-        if current and not args.swap:
+    booking = state("booking", DEFAULT_BOOKING, profile=args.profile)
+    if args.operation == "cancel_seat":
+        if not booking or booking["seat_id"] != args.seat:
+            raise invalid("当前预约与指定座位不符。")
+        target = booking
+    else:
+        if booking and not args.swap:
             raise invalid("已有座位预约，如需换座请使用 --swap。")
         if args.area != "demo-east" or args.seat not in {"A01", "A02"}:
             raise invalid("演示座位不存在。")
+        target = dict(campus=state("campus", "east", profile=args.profile), area=args.area,
+                      area_name="演示阅览区", seat_id=args.seat, swap=args.swap, current=booking)
+    if preview := actions.review(args, target):
+        return preview
+
+    def change(current):
+        if current != booking:
+            raise invalid("当前预约已变化，请重新核对。")
+        if args.operation == "cancel_seat":
+            return None
         return dict(seat_id=args.seat, area="演示阅览区", status="已预约")
     result = state("booking", DEFAULT_BOOKING, update=change, profile=args.profile)
     return result or dict(seat_id=args.seat, status="cancelled")
@@ -46,6 +57,10 @@ def change_seat(args):
 def run(api, args):
     op = args.operation
     if op in {"campus", "set_campus"}:
+        if op == "set_campus":
+            current = state("campus", "east", profile=args.profile)
+            if preview := actions.review(args, dict(current=current, campus=args.campus)):
+                return preview
         target = (lambda _: args.campus) if op == "set_campus" else None
         return dict(campus=state("campus", "east", update=target, profile=args.profile))
     if op == "layout":
@@ -76,19 +91,15 @@ def run(api, args):
         score = dict(question_id="score", question_type="SCORING", answer=[], score=args.percent, star=None, input_answers=[])
         comment = dict(question_id="comment", question_type="SHORT_ANSWER", answer=args.comment, score=None,
                        star=None, input_answers=[], preset_replies=[])
-        def verify_preview(current):
-            if args.operation == "preview":
-                return [args.percent,args.comment]
-            if current != [args.percent,args.comment]:
-                from .core import CampusError
-                raise CampusError("PREVIEW_CHANGED", "请先预览并确认相同的答卷。", 3)
-            return None
-        state("preview",None,update=verify_preview,profile=args.profile)
-        return dict(**base, percent=args.percent, comment=args.comment,
+        data = dict(**base, percent=args.percent, comment=args.comment,
                     review=[dict(question="教学评分", score=args.percent),
                             dict(question="课堂建议", score=None, comment=args.comment)],
                     answers=[dict(survey_id="example", answers=[score, comment])],
-                    status=state("evaluation", "draft", update=submit, profile=args.profile) if op == "evaluate" else "preview")
+                    status="preview")
+        if preview := actions.review(args, data):
+            return preview
+        data["status"] = state("evaluation", "draft", update=submit, profile=args.profile)
+        return data
     if op == "venues":
         return [dict(id=1, name="演示体育馆", address="兴庆校区")]
     if op in {"slots", "venue_book"} and args.venue_id != 1:
@@ -119,11 +130,14 @@ def run(api, args):
         extra = state("new-orders", {}, profile=args.profile)
         if op == "venue_cancel" and args.id not in orders and args.id not in extra:
             raise invalid("没有该演示订单。")
+        statuses = {id_: state(key, default, profile=args.profile) for id_, (key, default) in orders.items()}
+        statuses.update(extra)
+        rows = [dict(id=id_, venue="演示体育馆", created_at=str(api.today), price=10.0, details=[],
+                     status=status) for id_, status in statuses.items()]
         if op == "orders":
-            statuses = {id_: state(key, default, profile=args.profile) for id_, (key, default) in orders.items()}
-            statuses.update(extra)
-            return [dict(id=id_, venue="演示体育馆", created_at=str(api.today), price=10.0, details=[],
-                         status=status) for id_, status in statuses.items()]
+            return rows
+        if preview := actions.review(args, next(row for row in rows if row["id"] == args.id)):
+            return preview
         if args.id in extra:
             state("new-orders", {}, update=lambda current: {**current, args.id: "预订取消"}, profile=args.profile)
         else:
@@ -134,6 +148,8 @@ def run(api, args):
         if args.file:
             if task["status"] != "pending" or any(not Path(p).is_file() for p in args.file):
                 raise invalid("请核对作业状态和待交文件。")
+            if preview := actions.review(args, dict(id=task["id"], title=task["title"], due_at=task["due_at"])):
+                return preview
             def submit(current):
                 if current != "pending":
                     raise invalid("该作业已交付。")
