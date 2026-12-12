@@ -3,6 +3,11 @@ name: Build XJTU v0.1 assets
 on:
   push:
     branches: [codex/release-v0.1]
+    paths:
+      - 'release_tools/**'
+      - 'xjtu_agent/**'
+      - 'skills/**'
+      - 'pyproject.toml'
 
 permissions:
   contents: read

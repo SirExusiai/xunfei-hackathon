@@ -1,0 +1,53 @@
+name: Verify and stage v0.1 archives
+on:
+  push:
+    branches: [codex/release-v0.1]
+    paths: ['.github/workflows/stage-v0.1.yml']
+
+permissions: {}
+
+jobs:
+  stage:
+    if: github.repository == 'SirExusiai/xunfei-hackathon'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_REPO: SirExusiai/xunfei-hackathon
+      GH_TOKEN: ${{ github.token }}
+      BUILD_SHA: '773122f4264b61933edd1db835001842eb393e86'
+    steps:
+      - name: Require the exact successful run and empty draft
+        run: |
+          set -euo pipefail
+          gh api repos/$GH_REPO/actions/runs/48988140931 |
+            jq -e '.conclusion == "success" and .head_sha == env.BUILD_SHA'
+          gh api repos/$GH_REPO/releases/479562962 |
+            jq -e '.draft and .tag_name == "v0.1" and .target_commitish == env.BUILD_SHA and (.assets | length == 0)'
+      - name: Verify the five archives against the build logs
+        run: |
+          set -euo pipefail
+          mkdir files
+          for platform in windows-x64 macos-arm64 linux-x64; do
+            gh run download 48988140931 --name "xjtu-$platform" --dir files
+          done
+          cd files
+          cat > SHA256SUMS <<'SUMS'
+          adde49ce2e1e9e3809b494cb79f8378d888724f9a560063a1f7408f88566912b  xjtu_agent_cli-0.4.0-py3-none-any.whl
+          51b42b4d21b45527efad3aba74ad268c924822e4269073f42f0ddf4769374253  xjtu-campus-skill.zip
+          c1e569ad59a152c90f1241806a1133073bd049ebcb0646a72a397bb299f8b125  xjtu-linux-x64.tar.gz
+          c4a02bb8f2c3788b221453d53154016918c0918571f89304708d42132808e7dd  xjtu-macos-arm64.tar.gz
+          766ea60a704626878ce7e108321d80725a57a85f8f46280681e9cb46e2e705bd  xjtu-windows-x64.zip
+          SUMS
+          sha256sum --strict --check SHA256SUMS
+          sha256sum SHA256SUMS
+          unzip -tq xjtu-campus-skill.zip
+          unzip -tq xjtu_agent_cli-0.4.0-py3-none-any.whl
+      - name: Upload only the verified files to the draft
+        working-directory: files
+        run: |
+          set -euo pipefail
+          gh release upload v0.1 xjtu-windows-x64.zip xjtu-macos-arm64.tar.gz xjtu-linux-x64.tar.gz \
+            xjtu-campus-skill.zip xjtu_agent_cli-0.4.0-py3-none-any.whl SHA256SUMS
