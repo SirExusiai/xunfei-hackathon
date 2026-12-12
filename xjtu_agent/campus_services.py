@@ -53,7 +53,7 @@ class CampusServices:
     def records(self, args):
         api = Attendance(self.session, self.graduate)
         records = api.attendanceDetailByTime(args.start.isoformat(), args.end.isoformat(), args.page, args.page_size)
-        return [dict(term=r.term_string, date=r.date.isoformat(), week=r.week, start_section=r.start_time,
+        return [dict(**({"course":r.course} if getattr(r,"course",None) else {}),term=r.term_string, date=r.date.isoformat(), week=r.week, start_section=r.start_time,
                      end_section=r.end_time, location=r.location, teacher=r.teacher, status=r.status.name.lower())
                 for r in records]
 
@@ -61,6 +61,23 @@ class CampusServices:
         api = Attendance(self.session, self.graduate)
         return [dict(term=api._term_name(row), start=row["startDate"][:10], end=row["endDate"][:10])
                 for row in api.semesters]
+
+    def availability(self, args):
+        api = Library(self.session)
+        campus = api.campus()["campus"]
+        if args.campus and campus != args.campus:
+            raise CampusError("CAMPUS_MISMATCH","图书馆当前校区不匹配，请核对 library campus。",5)
+        rows = []
+        for floor in CAMPUS_FLOORS[campus]:
+            for area, name in api.get_area_names(floor).items():
+                stats = api.area_stats.get(area)
+                if not stats:
+                    seats,_ = api.get_seats(area)
+                    available,total = sum(s.available for s in seats), len(seats)
+                else:
+                    available,total = stats.available,stats.total
+                rows.append(dict(campus=campus,floor=floor,area=area,name=name,available=available,total=total))
+        return sorted(rows,key=lambda r:-r["available"])
 
     def areas(self, args):
         if args.floor not in {floor for floors in CAMPUS_FLOORS.values() for floor in floors}:

@@ -76,6 +76,14 @@ def run(api, args):
         score = dict(question_id="score", question_type="SCORING", answer=[], score=args.percent, star=None, input_answers=[])
         comment = dict(question_id="comment", question_type="SHORT_ANSWER", answer=args.comment, score=None,
                        star=None, input_answers=[], preset_replies=[])
+        def verify_preview(current):
+            if args.operation == "preview":
+                return [args.percent,args.comment]
+            if current != [args.percent,args.comment]:
+                from .core import CampusError
+                raise CampusError("PREVIEW_CHANGED", "请先预览并确认相同的答卷。", 3)
+            return None
+        state("preview",None,update=verify_preview,profile=args.profile)
         return dict(**base, percent=args.percent, comment=args.comment,
                     answers=[dict(survey_id="example", answers=[score, comment])],
                     status=state("evaluation", "draft", update=submit, profile=args.profile) if op == "evaluate" else "preview")

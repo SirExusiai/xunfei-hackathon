@@ -58,7 +58,7 @@ class CommandTests(unittest.TestCase):
 
     def test_help_and_version(self):
         self.assertIn("节次", self.invoke("classrooms", "search", "--help"))
-        self.assertIn("0.3.0", self.invoke("--version"))
+        self.assertIn("0.4.0", self.invoke("--version"))
         self.assertTrue(json.loads(self.invoke("--json", "lms", "assignments", "--help"))["ok"])
 
     def test_offline_demo(self):

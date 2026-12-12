@@ -117,6 +117,11 @@ class MockCampus:
     def calendar(self, args):
         return [dict(year="2026-2027", url="https://example.invalid/2026-2027.jpg")]
 
+    def availability(self, args):
+        if args.campus not in (None,"east"):
+            raise CampusError("CAMPUS_MISMATCH","演示数据仅提供兴庆校区。",5)
+        return [dict(campus="east",floor="xingqing2floor",area="demo-east",name="演示阅览区",available=1,total=2)]
+
     def areas(self, args):
         return [dict(area="demo-east", name="演示阅览区")] if args.floor == "xingqing2floor" else []
 

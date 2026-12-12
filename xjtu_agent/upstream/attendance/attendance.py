@@ -125,10 +125,12 @@ class AttendanceWaterRecord:
     @classmethod
     def from_response_json(cls, json, term_string: str):
         """从考勤系统的考勤记录接口返回中创建一条考勤记录"""
-        return cls(str(json["resultId"]), term_string, json["startSection"], json["endSection"], json["courseWeek"],
+        row = cls(str(json["resultId"]), term_string, json["startSection"], json["endSection"], json["courseWeek"],
                    json["classroomName"], json["teacherName"],
                    _ATTENDANCE_STATUS.get(json["attendanceStatus"], WaterType.UNKNOWN),
                    datetime.datetime.strptime(json["attendanceDate"], "%Y-%m-%d").date())
+        row.course = json.get("courseName")
+        return row
 
 
 class _AttendanceTokenMixin:

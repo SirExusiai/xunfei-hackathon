@@ -59,6 +59,9 @@ class ServiceActions:
         answers = judge.build_more_survey_answers(detail, args.percent, args.comment)
         data = dict(id=q.response_id, course=q.course_name, teacher=q.BPJS, percent=args.percent,
                     comment=args.comment, answers=answers, status="preview")
+        from .store import preview_guard
+        preview_guard(args.profile, self.session.network, self.session.identity, detail, data,
+                      args.operation == "evaluate")
         if args.operation == "evaluate":
             # Use exactly the answers just constructed from this version of the survey.
             judge.submit_prepared(q, detail, answers)

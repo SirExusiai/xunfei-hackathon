@@ -1,5 +1,7 @@
 # 源码归属与分发
 
+0.4 调整上游教务用户信息投影、考勤课程名保留和图书馆预约区域核验。扩展的只读服务数据来自[学生就业网](https://job.xjtu.edu.cn/)、[学术资源平台](https://meeting.xjtu.edu.cn/)、[网信中心](https://nic.xjtu.edu.cn/xsfw.htm)和[后勤保障部](https://hq.xjtu.edu.cn/)。校方系统可能调整页面和访问范围。
+
 2026-12-12，调整源自 XJTUToolBox 的 `xjtu_agent/upstream/fitness/score.py`，为体测学年查询增加一次有条件的重试。CLI 保留体测站点的 HTTP 5xx 状态并说明失败环节。
 
 2026-12-12，调整源自 XJTUToolBox 的场馆模块 `xjtu_agent/upstream/venue.py`，从 HTML 标题和正文识别预订时间限制，仅向 CLI 传递归纳后的原因和已识别的时段。
