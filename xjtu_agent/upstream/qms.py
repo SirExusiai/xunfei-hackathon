@@ -1,4 +1,4 @@
-# Adapted from XJTUToolBox, 2026-12-12. See THIRD_PARTY.md (GPL-3.0).
+# Adapted from XJTUToolBox, updated 2026-12-13. See THIRD_PARTY.md (GPL-3.0).
 from __future__ import annotations
 
 import copy
@@ -13,6 +13,10 @@ from ..core import expired, unavailable
 QMS_BASE_URL = "https://qms.xjtu.edu.cn"
 QMS_TASKS_URL = f"{QMS_BASE_URL}/quality-client/my/tasks"
 QMS_BUSINESS_CODE = "student-evaluation"
+
+# Match complete option labels only. For example, 不满意 must never match 满意.
+_POSITIVE_LABELS = {"好", "很好", "非常好", "优", "优秀", "满意", "非常满意"}
+_NEGATIVE_LABELS = {"差", "很差", "非常差", "不合格", "不及格", "不满意", "非常不满意"}
 
 
 class QMSError(RuntimeError):
@@ -297,7 +301,17 @@ class QMSAutoJudge:
                 or any(not c["id"] for c in choices) or any(isinstance(v, bool) for v in raw)
                 or not all(map(math.isfinite, scores)) or not math.isfinite(max(scores) - min(scores))):
             raise unavailable("无法按分值唯一确定选项，请本人在学校页面选择。")
-        target = min(scores) + (max(scores) - min(scores)) * (percent / 100)
+        # QMS single/matrix choices use ranks (1 = best), unlike SCORING.
+        # Only override this direction when both endpoints explicitly agree.
+        low, high = min(scores), max(scores)
+        low_label = localized(choices[scores.index(low)].get("text")).strip()
+        high_label = localized(choices[scores.index(high)].get("text")).strip()
+        worst, best = high, low
+        if low_label in _NEGATIVE_LABELS or high_label in _POSITIVE_LABELS:
+            if low_label not in _NEGATIVE_LABELS or high_label not in _POSITIVE_LABELS:
+                raise unavailable("选项文字与评分方向不明确，请本人在学校页面选择。")
+            worst, best = low, high
+        target = worst + (best - worst) * (percent / 100)
         distance = [abs(score - target) for score in scores]
         if distance.count(min(distance)) > 1:
             raise unavailable("目标分值位于两个选项正中，请调整比例或本人在学校页面选择。")

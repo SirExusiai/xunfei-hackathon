@@ -313,14 +313,20 @@ class LiveActions(ExtensionCase):
                 saved.append(json.loads(req.body))
                 return reply(req, {})
             self.assertTrue(url.path.endswith("/responses/r"))
+            choices = [dict(id=name, text={"zh_cn": text}, options=dict(score=rank))
+                       for name, text, rank in [("c", "差", 3), ("b", "一般", 2), ("a", "优秀", 1)]]
             return reply(req, {"data": {"response": {"id": "r", "status": "DRAFT"}, "labelSurvey": [{"survey": {
-                "id": "s", "questions": [dict(id="1", type="SCORING"), dict(id="2", type="SHORT_ANSWER")]}}]}})
+                "id": "s", "questions": [dict(id="1", type="SCORING"), dict(id="2", type="SHORT_ANSWER"),
+                                         dict(id="3", type="SINGLE_SELECTION", choices=choices)]}}]}})
         self.transport(respond)
         args = ["r", "--percent", "79", "--comment", "课堂建议"]
         preview = self.invoke(["evaluations", "preview", *args])["data"]
         self.assertEqual((preview["teacher"], saved), ("张老师", []))
+        self.assertEqual(preview["review"][2]["choice"], "优秀")
+        self.assertEqual(preview["review"][2]["score"], 1)
         self.invoke(["evaluations", "submit", *args, "--confirm"])
         self.assertEqual(saved[0]["more_survey_answers"], preview["answers"])
+        self.assertEqual(saved[0]["more_survey_answers"][0]["answers"][2]["answer"], "a")
         self.assertEqual(saved[0]["status"], "ENABLED")
         self.assertEqual(preview["answers"][0]["answers"][1]["answer"], "课堂建议")
 

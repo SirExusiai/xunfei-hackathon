@@ -68,7 +68,8 @@ def register(sub, commands, top, schedule, library, card, lms, tasks):
     for name, op in [("preview", "preview"), ("submit", "evaluate")]:
         node = sub(group, name, "预览拟填答卷" if name == "preview" else "提交指定答卷", op)
         node.add_argument("id", metavar="问卷编号")
-        node.add_argument("--percent", required=True, type=float, help="本人选定的评分比例，0 至 100")
+        node.add_argument("--percent", required=True, type=float,
+                          help="本人评价比例，0 最低、100 最高。单选和矩阵默认分值越小越好，数字打分越大越好")
         node.add_argument("--comment", required=True, help="本人拟提交的评语")
         if name == "submit":
             consent(node, separate_preview=True)

@@ -46,6 +46,36 @@ class Planning(ExtensionCase):
 
 @unittest.skipUnless(LIVE, "需要真实适配器依赖")
 class Evaluation(ExtensionCase):
+    def test_qms_choice_ranks_and_numeric_scores(self):
+        from xjtu_agent.core import CampusError
+        from xjtu_agent.upstream.qms import QMSAutoJudge
+        judge = QMSAutoJudge(session=None)
+        # XJTUToolBox test/qms/test_judge.py uses best=1, good=2, bad=3.
+        choices = [dict(id=name, options=dict(score=rank))
+                   for name, rank in [("bad", 3), ("best", 1), ("good", 2)]]
+        questions = [
+            dict(id="single", type="SINGLE_SELECTION", choices=choices),
+            dict(id="matrix", type="MATRIX", choices=choices,
+                 sub_questions=[dict(id="a"), dict(id="b")]),
+            dict(id="score", type="SCORING", options=dict(min_range=1, max_range=20)),
+        ]
+        detail = dict(labelSurvey=[dict(survey=dict(id="s", questions=questions))])
+        for percent, choice, rank, score in [(100, "best", 1, 20), (50, "good", 2, 10), (0, "bad", 3, 1)]:
+            with self.subTest(percent=percent):
+                review = []
+                single, matrix, numeric = judge.build_more_survey_answers(
+                    detail, percent, "", review=review)[0]["answers"]
+                self.assertEqual((single["answer"], single["score"]), (choice, rank))
+                self.assertEqual([(row["answer"], row["score"]) for row in matrix["answer"]],
+                                 [(choice, rank)] * 2)
+                self.assertEqual(matrix["score"], 2 * rank)
+                self.assertEqual(numeric["score"], score)
+                self.assertEqual([row["choice"] for row in review[:3]], [choice] * 3)
+        for percent in (25, 75):
+            with self.assertRaises(CampusError) as caught:
+                judge.build_more_survey_answers(detail, percent, "")
+            self.assertEqual(caught.exception.code, "UNSUPPORTED")
+
     def test_choice_score_and_recheck(self):
         from xjtu_agent import auth
         from xjtu_agent.upstream.qms import QMSAutoJudge
@@ -70,6 +100,12 @@ class Evaluation(ExtensionCase):
         data = self.invoke(cmd)["data"]
         self.assertEqual(data["review"][0]["score"], 100)
         self.assertIn("准备", data["review"][0]["question"])
+        choices[0]["text"] = {"zh_cn": "满意"}
+        choices[1]["text"] = {"zh_cn": "不满意"}
+        self.assertEqual(self.invoke(cmd)["data"]["review"][0]["choice"], "满意")
+        choices[1]["text"] = {"zh_cn": "优秀"}
+        self.assertEqual(self.invoke(submit, 5)["error"]["code"], "UNSUPPORTED")
+        choices[1]["text"] = {"zh_cn": "不满意"}
         for value in (None, 0, "NaN"):
             choices[0]["options"]["score"] = value
             self.assertEqual(self.invoke(submit, 5)["error"]["code"], "UNSUPPORTED")
