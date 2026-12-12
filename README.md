@@ -2,31 +2,33 @@
 
 XJTU Agent CLI 是基于 [XJTUToolBox](https://github.com/yan-xiaoo/XJTUToolBox) 开发的独立比赛作品。项目复用 XJTUToolBox 的校园认证和服务接口，提供中文命令行、JSON 输出和 Agent Skill，让 Codex、Kimi Code、Claude Code 或 OpenClaw 能组合查询并办理校园事务。
 
-## 安装和登录
+## 用 Agent 查询（推荐）
 
-从 [GitHub Releases](https://github.com/SirExusiai/xunfei-hackathon/releases/latest) 下载对应系统的压缩包，完整解压。把含 `xjtu.exe` 或 `xjtu` 的目录加入 PATH，重新打开终端和 Agent。保留同级的 `_internal` 目录。发行包无需另装 Python。
+1. 从 [Releases](https://github.com/SirExusiai/xunfei-hackathon/releases) 选择带 `xjtu-campus-` 前缀、对应电脑系统的自包含包（从 v0.6.0 起）。Windows x64 选 `xjtu-campus-windows-x64.zip`。每台电脑只需要一个包。
+2. 完整解压，把 `xjtu-campus` 文件夹放进下表的技能目录。确保 `SKILL.md` 和 `scripts` 在同一层，重新打开 Agent 会话。
+3. 直接说“查一下下周课表”。需要登录时，在本机弹窗扫码或验证。验证成功后会继续查询。
 
-源码安装需要 Python 3.11 或更高版本，在项目目录运行 `python -m pip install ".[live]"`。两种安装方式都可以直接查询。
+| Agent | 存放位置 |
+| --- | --- |
+| Codex | 用户主目录或项目下的 `.agents/skills/xjtu-campus/` |
+| Claude Code | 用户主目录或项目下的 `.claude/skills/xjtu-campus/` |
+| Kimi Code | 项目下的 `skills/xjtu-campus/`，从项目目录运行 `kimi --skills-dir ./skills` |
+| OpenClaw | 工作区下的 `skills/xjtu-campus/` |
+
+技能包已带 CLI，无需配置 PATH、安装 Python 或启动后台服务。Agent 需支持执行本机程序，首次登录需能显示本机窗口。请只安装可信来源的包，升级时完整替换原技能目录。登录信息单独保存在本机。使用源码仓库中的 [Skill](skills/xjtu-campus) 时，需要另装 CLI。
+
+## 在终端使用（可选）
+
+下载独立的 `xjtu-系统-架构` 压缩包并完整解压，保留同级的 `_internal`。在程序目录下，Windows PowerShell 用 `.\xjtu.exe`，macOS 和 Linux 用 `./xjtu`。加入 PATH 后可直接用 `xjtu`。源码安装需 Python 3.11+，在项目目录运行 `python -m pip install ".[live,gui]"`。
 
 ```console
-xjtu auth login --service attendance --qr
-xjtu schedule today
+xjtu schedule today --auto-login
+xjtu exams list --auto-login
 ```
 
-用移动交通大学扫描本机弹窗里的二维码，在手机上确认。关闭窗口可取消登录。没有可用桌面或 Tkinter 时，在交互终端按提示打开临时图片。密码登录用 `xjtu auth login`，校外可加 `--network webvpn`。
+`--auto-login` 仅用于个人只读查询。优先复用会话，确需验证时才弹窗，每条命令最多发起一次登录。多账号用 `--profile 别名`。不加此选项可自行安排登录，适合无桌面环境和定时任务。也可单独运行 `xjtu auth login --service attendance --qr`，在校外加 `--network webvpn`。扫码使用移动交通大学并在手机确认。
 
-校园卡、体测、场馆等站点需要密码时，可以在本机独立窗口输入。请使用带 Tkinter 的 Python，安装可选的图形验证码依赖。
-
-```console
-python -m pip install ".[live,gui]"
-xjtu auth login --service card --gui
-```
-
-已有有效会话时不会弹窗。密码和短信验证码会被遮挡，发送短信前需要本人确认。按 Esc 或关闭窗口可取消。默认只保存会话，显式加 `--remember` 可使用系统钥匙串。请勿与 `--qr` 或 `--env-file` 混用。无桌面环境时在个人交互终端去掉 `--gui`。
-
-登录状态保存在本机，后续直接查询即可。再次登录会先核验已有会话，有效时无需扫码。同一别名正在登录时，其他进程会提示等待。如果找不到 `xjtu`，可用 `python -m xjtu_agent` 替代。
-
-登录二维码、验证码、会话数据库和账号数据请保留在本机。含个人数据的下载、导出或截图可存到仓库内已忽略的 `local-exports/`，使用前请先创建该目录。
+校园卡、体测和场馆需要密码验证时由本人在本机窗口完成。手动登录校园卡用 `xjtu auth login --service card --gui`。源码安装需带 Tkinter 的 Python。关闭窗口可取消。默认只保存会话，不保存密码。登录二维码、验证码和个人查询结果请保留在本机。
 
 ## 一次登录，按需恢复
 
@@ -133,20 +135,23 @@ xjtu lms archive --course-id 102 --skip-video --max-bytes 50000000 --resume --ou
 
 请替换为本人可见的课程编号，提前创建私人导出目录。预检只读取元数据。仅需要资料活动时加 `--materials-only`。资源字节上限不含 ZIP 结构和清单，设置上限后会略过大小未知或超过剩余额度的文件。
 
+### 下载慢时怎么看进度
+
+课件归档、附件和回放下载每 5 秒向 stderr 报告进度，`--json` 的 stdout 只输出最终结果。Agent 等待超时后，先用相同的输出路径查进度，避免重复下载。
+
+```console
+xjtu lms progress --output local-exports/course.zip
+```
+
+核对资料时看活动数，传输时看已下载字节、速度和完成文件数。连续 10 秒没有新进度会提示等待。默认读取目录或文件连续 60 秒收不到数据才超时，可以加 `--read-timeout 120`。它不限制整个下载时长，也不能改变 Agent 自身的执行时限。文件传输临时中断时只重试当前文件一次。检测到原进程已退出且目标不存在时，再用原命令恢复归档。
+
+本机进度库只记录目标路径的散列、进程信息、计数、时间和状态，不保存文件名、账号、下载链接或凭据。下次启动下载时清理超过一天的已结束记录。
+
 `--resume` 在输出旁的 `.xjtu-parts-*` 目录保留可恢复文件。用相同账号、网络和路径重跑时，会复核权限、活动更新时间、文件信息和本地 SHA-256。缺少更新时间就重新下载。若校方替换内容却未更新任何元数据，建议去掉 `--resume` 重新归档。已有 ZIP 不会被覆盖。成功后清理已使用的文件，失效的旧文件可能保留，请妥善保管或删除。
 
 ## 让 Agent 帮你安排复习
 
-把整个 [xjtu-campus](skills/xjtu-campus) 目录复制到 Agent 的技能目录，然后重新打开会话。
-
-Agent 直接执行业务命令。只有业务返回未登录、登录过期或需要 WebVPN 时，才离线检查对应账号和网络的状态，再请本人登录。错误提示会指明站点，例如默认课表用 `attendance`，思源学堂作业用 `lms`。已有本地状态目录时，CLI 每 7 天随一次成功的真实查询返回 `meta.cli_version`，供 Agent 与随包版本比对。全程无需额外启动版本命令或联网检查更新。
-
-| Agent | 技能位置 |
-| --- | --- |
-| Codex | 项目下的 `.agents/skills/xjtu-campus/` |
-| Claude Code | 项目下的 `.claude/skills/xjtu-campus/` |
-| Kimi Code | 在项目目录运行 `kimi --skills-dir ./skills` |
-| OpenClaw | 工作区下的 `skills/xjtu-campus/` |
+下周一到周日的安排用 `xjtu agenda --next-week --auto-login`，从今天起的七天用 `xjtu agenda --next 7 --auto-login`。教务、思源学堂和评教优先直连。需要学校 WebVPN 的站点使用同一账号的独立会话。只有部分查询失败时保留已查到的安排，单独补查缺项。
 
 向 Agent 输入：“帮我制定下周复习计划，结合课表、考试和未完成作业，合理安排每天的复习时间。”
 

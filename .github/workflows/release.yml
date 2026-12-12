@@ -6,7 +6,9 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'release_tools/**'
-      - 'xjtu_agent/submission.py'
+      - 'xjtu_agent/**'
+      - 'skills/xjtu-campus/**'
+      - 'pyproject.toml'
   workflow_dispatch:
 
 permissions:
@@ -65,7 +67,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Stage only this run's five verified files and checksum manifest
+      - name: Stage verified CLI and Skill archives, wheel and checksum manifest
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -80,9 +82,11 @@ jobs:
             gh run download "$GITHUB_RUN_ID" --name "xjtu-$target" --dir files
           done
           cd files
-          assets=(xjtu-windows-x64.zip xjtu-linux-x64.tar.gz xjtu-macos-arm64.tar.gz xjtu-campus-skill.zip "xjtu_agent_cli-$version-py3-none-any.whl")
-          [[ $(find . -type f | wc -l) -eq 5 ]]
-          unzip -tq xjtu-campus-skill.zip
+          assets=(xjtu-windows-x64.zip xjtu-linux-x64.tar.gz xjtu-macos-arm64.tar.gz
+                  xjtu-campus-windows-x64.zip xjtu-campus-linux-x64.tar.gz xjtu-campus-macos-arm64.tar.gz
+                  "xjtu_agent_cli-$version-py3-none-any.whl")
+          [[ $(find . -type f | wc -l) -eq ${#assets[@]} ]]
+          unzip -tq xjtu-campus-windows-x64.zip
           unzip -tq "xjtu_agent_cli-$version-py3-none-any.whl"
           sha256sum "${assets[@]}" | tee SHA256SUMS
           sha256sum --strict --check SHA256SUMS
