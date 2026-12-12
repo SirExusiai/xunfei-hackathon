@@ -129,6 +129,7 @@ class CardAuth(ExtensionCase):
         self.entry = "password"
         error = self.invoke(["card", "balance"], 3)["error"]
         self.assertEqual(error["code"], "AUTH_EXPIRED")
+        self.assertEqual(error["auth_status_args"], ["auth", "status", "--json", "--profile=本科", "--network=direct"])
         self.assertIn("xjtu auth login --service card", error["message"])
         self.assertIn("--profile=本科", error["message"])
         self.assertEqual(store.read(), saved)

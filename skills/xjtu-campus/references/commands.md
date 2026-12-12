@@ -1,6 +1,6 @@
 # 命令与输出
 
-全局选项 `--json` 和 `--mock` 可放在命令前后。每级提供 `--help`。以下示例省略重复的 `--json`。
+完整用法见[随包命令索引](index.md)。已知命令直接执行，无需任何预检。全局选项 `--json` 和 `--mock` 可放在命令前后。以下示例省略重复的 `--json`。
 
 | 命令 | 范围和输出 |
 | --- | --- |
@@ -47,10 +47,11 @@
 | 退出码 | 错误与处理 |
 | --- | --- |
 | 0 | 成功。检查记录数、范围、来源 |
-| 2 | INVALID_ARGUMENT，按子命令帮助修正日期、节次、互斥参数 |
-| 3 | PROFILE_NOT_FOUND / AUTH_REQUIRED / AUTH_EXPIRED / AUTH_FAILED / INTERACTION_REQUIRED，转本人终端登录对应站点 |
-| 3 | LOGIN_IN_PROGRESS 等待该别名的操作结束再检查状态。SESSION_CHANGED 先核对账号和网络，不要自动重放写操作 |
-| 3 | WEBVPN_REQUIRED，无法确认校园网可达或缺少网关会话。请本人登录 WebVPN，核对别名后重查。图书馆联网命令会先核验网关，`library floors` 和 Mock 离线可用 |
+| 2 | INVALID_ARGUMENT，按随包索引和示例修正日期、节次、互斥参数 |
+| 3 | AUTH_REQUIRED / AUTH_EXPIRED，按原别名和实际网络离线查一次 `auth status --json`，再提示本人登录 `error.auth_service` 指定的站点。默认课表用 attendance，教务课表和考试用 academic，作业用 lms。登录后仅重试失败的只读命令一次 |
+| 3 | PROFILE_NOT_FOUND 核对别名。AUTH_FAILED / INTERACTION_REQUIRED 交还本人处理，不自动重复登录 |
+| 3 | LOGIN_IN_PROGRESS 等待该别名的操作结束，不轮询。SESSION_CHANGED 先核对账号和网络，不要自动重放写操作 |
+| 3 | WEBVPN_REQUIRED，无法确认校园网可达或缺少网关会话。先离线查一次对应别名的 `auth status --network webvpn --json`，再请本人登录 WebVPN。图书馆联网命令会先核验网关，`library floors` 和 Mock 离线可用 |
 | 4 | DATA_UNAVAILABLE（如日期快照缺失）/ NETWORK_ERROR / UPSTREAM_ERROR / UPSTREAM_FORMAT，提示站点及失败原因；网络恢复后可重查，只据成功数据回答 |
 | 4 | VENUE_BOOKING_TIME 表示校方限制场馆预订时间。转述提示中给出的时段，未提供时不要猜测。开放后再查，无需重新登录，不要自动重试预订或取消 |
 | 4 | FITNESS_UNAVAILABLE 表示校方体测服务返回 HTTP 5xx。告诉用户失败环节和状态码，稍后再查。学年查询遇到 502、503 或 504 时最多自动补查一次。不要循环查询、重新扫码或将故障解释为没有学年记录 |
@@ -79,7 +80,7 @@
 | `xjtu evaluations preview 问卷编号 --percent 85 --comment "本人评语"` | 逐题核对 review 中的题干、选项、分值及评语。单选与矩阵按实际分值范围插值后取最近项。多选、缺分、同分或等距时请本人到学校页面选择。经本人确认，用相同参数调用 `evaluations submit` 并加 --confirm --preview-id 预览编号 |
 | `xjtu card recharge --open --amount 20.00 --wait 180` | 进入校方充值说明，在移动交通大学完成支付。查找本人新出现、金额吻合的充值或圈存流水。在未核对时只返回 requires_user_action |
 | `xjtu lms assignments submit 201 --open` | 在已发布作业的学校页面办理；在自己的浏览器中使用同一账号。提交后用 `lms assignments show 201` 核对状态 |
-| `xjtu lms assignments submit 201 --file 实验报告.pdf --preview` | 核对作业、文件名、大小和 SHA-256。支持重复传 --file。仅适用于明确未交作业。实际提交需安装 `python -m pip install ".[live,browser]"` 和 `python -m playwright install chromium` |
+| `xjtu lms assignments submit 201 --file 实验报告.pdf --preview` | 仅处理明确未交的作业。核对作业、文件名、大小和 SHA-256。支持多次传 --file。本人确认后必须带本次 --preview-id。原生包内置驱动，可用本机 Edge、Chrome 或 Chromium。Python 版安装 `.[live,browser]`。仅用户要求诊断时用 `xjtu doctor --browser --json` 检查离线表单 |
 | `xjtu lms archive --course-id 102 --output 课程.zip` | 归档指定课程。改用 --all 可一次归档本人全部课程。ZIP 包含 manifest.json、已发布资料、作业所附可下载文件及可下载回放；清单标记受限文件和仅有元数据的活动。目标须为新文件。--dry-run 只读元数据，可省略 --output。--materials-only 仅资料，--skip-video 跳过回放和常见视频附件。--max-bytes 限制资源字节数，--resume 按文件恢复。检查清单中的 restricted、unknown_size、over_limit 和 skipped_video |
 
 若用户从任课教师或校方通知确认了个人课次的变更，可用 `schedule today/tomorrow/week/term --changes-file 调课.json`。文件使用 UTF-8。下面的示例将同一节课从周一移到周二；每种 action 也可单独使用。结果的 meta.user_adjustments 标明使用了本人提供的调整，meta.conflicts 列出变更后重叠的课次、日期和节次。
@@ -94,7 +95,7 @@
 ### 确认和回执
 
 1. 先用上表的预览命令加 `--json`。展示 `data.target` 或评教逐题答卷，以及 `meta.action` 中的别名、实际网络和影响。预览不上传文件、不提交业务。每个账号和网络下，同一操作的新预览会替换旧编号，评教按问卷区分。
-2. 本人明确同意后，固定同一别名和网络，将 `--preview` 换为 `--confirm --preview-id 预览编号`，编号取自 `meta.action.preview_id`。评教改用 submit。编号十分钟有效，一次确认后失效。旧脚本可在没有待核对预览时单独传 --confirm，评教仍强制预览。Agent 始终携带编号。
+2. 本人明确同意后，固定同一别名和网络，将 `--preview` 换为 `--confirm --preview-id 预览编号`，编号取自 `meta.action.preview_id`。评教改用 submit。编号十分钟有效，一次确认后失效。Agent 始终携带编号。提交作业文件时单独传 --confirm 会被拒绝。
 3. 读取成功的 `meta.action` 或失败的 `error.action`。mode 为 direct 或 handoff，retryable 为 false 时禁止自动重放。按 next_step 处理。必要时核对账号和网络，再用 verify_command 只读复查。同一次操作出现超时，不得以重新预览为由再次发送。
 
 | action.status | 可以向用户报告的结论 |
@@ -124,9 +125,9 @@ CONFIRMATION_REQUIRED 表示缺少本人确认。PREVIEW_CHANGED 需重新核对
 
 ### 站点和查询完整性
 
-- `xjtu schema --json` 返回当前版本的命令树，`xjtu schema lms archive --json` 返回单条说明。path 是分词后的命令路径。全局选项 global_options 可放在任一级。parameters 的 required 表示解析时必填，另检查 constraints 中的互斥、条件必填和范围。policy 的 conditions 覆盖默认值，区分登录、校园写入、本人确认、校方页面接手、本地文件或设置变更和外部投递。会话和查询缓存不计入业务写入。
+- 版本只在业务结果带回 `meta.cli_version` 时核对。命令或选项与随包文档确实不符时，才用 `xjtu schema lms archive --json` 这类单条说明排查。parameters 的 required 表示解析时必填，另检查 constraints 中的互斥、条件必填和范围。policy 的 conditions 覆盖默认值，区分登录、校园写入、本人确认、校方页面接手、本地文件或设置变更和外部投递。
 
-- `auth status --all` 离线列出各网络站点。WebVPN 单列 gateway，保留网关会话不代表已登录各站。session 为 saved、absent 或 blocked（本人已退出），checked 为已知核验时间或 null，verified 为 null。批量联网核验使用 `auth refresh`。
+- `auth status --all` 离线列出各网络站点。WebVPN 单列 gateway，保留网关会话不代表已登录各站。session 为 saved、absent、blocked（本人已退出）或 invalid（本地记录异常），checked 为已知核验时间或 null，verified 为 null。部分网络可读时，用 `meta.complete=false` 和 `meta.failed_sources` 识别缺项。明确指定异常网络或没有可读的已保存会话且存在异常记录时，会返回 `STATE_ERROR`。批量联网核验使用 `auth refresh`。
 - 作业列表的 `--due-from` 和 `--due-to` 按上海日期筛选，均包含边界。无截止时间使用 `--undated`，提交状态未知使用 `--unknown`。未提交并不表示允许补交。
 - 日程、待办、自习空间、课程、作业列表和通知轮询返回 meta.complete。为 false 时检查 data.errors、meta.failed_courses、meta.failed_sources 和 meta.unmapped_courses。学期未知的课程在全量列表中 term 为 null，按 meta.next_step 不带 --term 补查课程和作业。
 - 归档恢复仅复用权限、文件信息、活动更新时间和本地校验均通过的文件。缺少更新时间会重新下载。校方未更新元数据时无法识别同大小替换，去掉 --resume 可强制重新下载。

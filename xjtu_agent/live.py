@@ -248,29 +248,13 @@ FITNESS_STAGES = {
 
 
 def fetch(operation, args, saved):
-    site = "academic"
-    if operation in {"assignments", "courses", "assignment", "attachment", "replays", "tracks", "recording", "archive", "homework_submit"}:
-        site = "lms"
-    elif operation in {"attendance", "terms", "records"} or (operation == "schedule" and args.source == "attendance"):
-        site = "attendance"
-    elif operation in {"balance", "transactions", "recharge"}:
-        site = "card"
-    elif operation in {"years", "fitness_scores"}:
-        site = "fitness"
-    elif operation in {"availability", "areas", "seats", "booking", "reserve", "cancel_seat", "library_manage", "campus", "set_campus", "layout"}:
-        site = "library"
-    elif operation in {"evaluations", "evaluate", "preview"}:
-        site = "qms"
-    elif operation in {"venues", "slots", "orders", "venue_book", "venue_pay", "venue_cancel"}:
-        site = "venue"
-    elif operation == "check":
-        site = args.service
+    site = state.service_for(operation, args)
 
     # 只在业务请求前决定使用哪一份会话。明确指定网络时绝不跨网络回退。
     profile = getattr(args, "profile", None)
     auto = profile is not None and getattr(args, "network", None) is None
     network = saved[2].get("network", "direct")
-    if site in auth.DIRECT_ONLY and network == "webvpn":
+    if site in state.DIRECT_ONLY and network == "webvpn":
         saved = store.read(profile=profile, network="direct") if auto else None
         if not saved:
             raise unavailable("此站点仅支持直连，请使用 --network direct 登录。")
@@ -279,6 +263,8 @@ def fetch(operation, args, saved):
         if not saved:
             raise auth.webvpn_required(profile)
     version, role, payload = saved
+    # 校外图书馆和仅直连的服务可能选用了另一份会话，失败时须检查实际网络。
+    args.selected_network = payload.get("network", "direct")
     if role == "graduate" and (operation in {"exams", "classrooms"} or
                                (operation == "schedule" and args.source == "jwxt")):
         raise unavailable("此命令依赖本科教务系统，当前研究生身份缺少已核实的对应接口。")

@@ -6,9 +6,17 @@ from contextlib import closing, contextmanager
 import time
 from pathlib import Path
 import sqlite3
+import stat
 import uuid
 
 from .core import CampusError, invalid
+
+
+class SessionRecordError(CampusError):
+    """一条已选中的会话无法解密或网络不匹配，其他记录仍可独立读取。"""
+
+    def __init__(self, message):
+        super().__init__("STATE_ERROR", message, 6)
 
 
 def directory():
@@ -30,6 +38,47 @@ def _connect(filename, timeout=5):
         os.close(fd)
         path.chmod(0o600)
     return sqlite3.connect(path, timeout=timeout)
+
+
+VERSION_INTERVAL = 7 * 86400
+
+
+def version_check_due():
+    """每个已有状态目录每七天提示一次。多进程共享时间戳，不读取认证库。"""
+    try:
+        # 不为公开查询创建状态目录。标记文件只保存时间戳，关闭即释放锁。
+        path = directory() / ".xjtu-version-check"
+        if path.is_symlink():
+            return False
+
+        def open_marker(name, flags):
+            return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+
+        with open(path, "a+b", buffering=0, opener=open_marker) as mark:
+            info = os.fstat(mark.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return False
+            if os.name != "nt" and info.st_uid != os.getuid():
+                return False
+            mark.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(mark.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(mark.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stamp = mark.read(32)
+            if stamp and (not stamp.isdigit() or len(stamp) == 32):
+                return False
+            now = int(time.time())
+            if stamp and 0 <= now - int(stamp) < VERSION_INTERVAL:
+                return False
+            mark.truncate(0)
+            mark.write(str(now).encode("ascii"))
+            return True
+    except OSError:
+        # 权限不足、目录不存在或锁竞争不能影响已完成的校园查询。
+        return False
 
 
 def _process_alive(pid, expires):
@@ -100,9 +149,14 @@ def database():
                     _migrate(conn)
                 if version in (0, 2, 3):
                     if version == 3:
-                        for network, blob in conn.execute("SELECT network,payload FROM sessions"):
-                            if _decode(blob).get("network", "direct") != network:
-                                raise CampusError("STATE_ERROR", "无法升级网络不匹配的旧会话。", 6)
+                        # v3 已按账号和网络分开存放会话。只检查结构，读取时再逐条解密和校验。
+                        for table, required in (
+                            ("profiles", {"name", "role", "active", "network"}),
+                            ("sessions", {"name", "network", "version", "payload"}),
+                        ):
+                            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                            if not required <= columns:
+                                raise CampusError("STATE_ERROR", "本地会话库结构不完整，未执行升级。", 6)
                     conn.execute(
                         "CREATE TABLE leases(name TEXT PRIMARY KEY, owner TEXT, pid INTEGER, expires REAL)"
                     )
@@ -165,45 +219,56 @@ def unprotect(blob):
     return json.loads(blob)
 
 
-def _decode(blob):
+def _decode(blob, *, network=None):
     try:
         data = unprotect(blob)
         if not isinstance(data, dict) or data.get("network", "direct") not in ("direct", "webvpn"):
             raise ValueError
-        return data
     except ImportError:
         raise
     except Exception:
-        raise CampusError("STATE_ERROR", "无法读取会话，请使用当前系统账户重新登录。", 6) from None
+        raise SessionRecordError("无法读取会话，请使用当前系统账户重新登录。") from None
+    if network is not None and data.get("network", "direct") != network:
+        label = "WebVPN" if network == "webvpn" else "直连"
+        raise SessionRecordError(f"本地{label}会话的网络标记不匹配，已停止使用该记录。请核对账号和网络。")
+    return data
 
 
 def read(*, metadata=False, profile=None, network=None):
+    return selected_session(profile, network, metadata=metadata)[1]
+
+
+def selected_session(profile, network, *, metadata=False):
+    """用一次查询确定具体别名和会话，避免切换账号后读取另一人的数据。"""
     if not (directory() / "session.sqlite3").exists():
-        return None
+        return profile, None
     columns = "s.version,p.role" if metadata else "s.version,p.role,s.payload,s.network"
     with closing(database()) as conn:
         row = conn.execute(
-            f"""SELECT {columns} FROM profiles p JOIN sessions s ON s.name=p.name
-            WHERE (p.name=? OR (? IS NULL AND p.active=1)) AND s.network=COALESCE(?,p.network)""",
-            (profile, profile, network),
+            f"""SELECT p.name,{columns} FROM profiles p LEFT JOIN sessions s
+                ON s.name=p.name AND s.network=COALESCE(?,p.network)
+                WHERE p.name=? OR (? IS NULL AND p.active=1)""",
+            (network, profile, profile),
         ).fetchone()
-    if not row or metadata:
-        return row
-    data = _decode(row[2])
-    if data.get("network", "direct") != row[3]:
-        raise CampusError("STATE_ERROR", "会话网络与存储记录不匹配，请核对本地账号。", 6)
-    return row[0], row[1], data
+    if not row:
+        return profile, None
+    if row[1] is None:
+        return row[0], None
+    if metadata:
+        return row[0], row[1:3]
+    return row[0], (row[1], row[2], _decode(row[3], network=row[4]))
 
 
 def wait_for_login(profile):
     """Wait only when a process is already preparing the first local session."""
     if not (directory() / "session.sqlite3").exists():
-        return
+        return False
     with closing(database()) as conn:
         pending = conn.execute("SELECT 1 FROM leases WHERE name=?", (profile,)).fetchone()
     if pending:
         with login_lock(profile, wait=LOGIN_WAIT):
-            pass
+            return True
+    return False
 
 
 def save(role, data, previous=None, profile="default", *, owner=None, provider=None):
@@ -272,15 +337,21 @@ def account(profile=None):
 
 
 def use(name, network=None):
+    if not (directory() / "session.sqlite3").exists():
+        raise CampusError("PROFILE_NOT_FOUND", "没有该别名或指定网络的登录会话。", 3)
     with closing(database()) as conn, conn:
-        conn.execute("UPDATE profiles SET active=0 WHERE active=1")
-        if not conn.execute(
-            """UPDATE profiles SET active=1,network=COALESCE(?,network)
-                WHERE name=? AND (? IS NULL OR EXISTS(SELECT 1 FROM sessions WHERE name=? AND network=?))""",
-            (network, name, network, name, network),
-        ).rowcount:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT s.network,s.payload FROM profiles p JOIN sessions s ON p.name=s.name
+               WHERE p.name=? AND s.network=COALESCE(?,p.network)""",
+            (name, network),
+        ).fetchone()
+        if not row:
             raise CampusError("PROFILE_NOT_FOUND", "没有该别名或指定网络的登录会话。", 3)
-        selected = conn.execute("SELECT network FROM profiles WHERE name=?", (name,)).fetchone()[0]
+        selected, payload = row
+        _decode(payload, network=selected)
+        conn.execute("UPDATE profiles SET active=0 WHERE active=1")
+        conn.execute("UPDATE profiles SET active=1,network=? WHERE name=?", (selected, name))
     return dict(profile=name, active=True, network=selected)
 
 
@@ -381,9 +452,9 @@ def touch(version, site, stamp):
     """Read-only checks must not invalidate other readers' session versions."""
     with closing(database()) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT payload FROM sessions WHERE version=?", (version,)).fetchone()
+        row = db.execute("SELECT payload,network FROM sessions WHERE version=?", (version,)).fetchone()
         if row:
-            data = _decode(row[0])
+            data = _decode(row[0], network=row[1])
             data.setdefault("checked", {})[site] = stamp
             db.execute("UPDATE sessions SET payload=? WHERE version=?", (protect(data), version))
 
@@ -421,7 +492,7 @@ def preview_guard(profile, network, identity, detail, data, submit, *, operation
             return [time.time(), nonce, digest]
         # Backward-compatible, explicitly confirmed single command. Never downgrade
         # an outstanding preview, an ID-bearing confirmation or a questionnaire.
-        if not record and preview_id is None and operation != "evaluate":
+        if not record and preview_id is None and operation not in {"evaluate", "homework_submit"}:
             return None
         implicit = operation == "evaluate" and preview_id is None
         if not record or (not implicit and record[1] != preview_id):

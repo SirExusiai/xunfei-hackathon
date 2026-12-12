@@ -2,12 +2,21 @@
 import argparse
 from unittest.mock import patch
 
+from scripts.generate_command_index import DESTINATION, render
 from test_extensions import ExtensionCase
+from xjtu_agent import __version__
 from xjtu_agent.cli import build_parser
 from xjtu_agent.command_schema import describe
 
 
 class CommandSchema(ExtensionCase):
+    def test_bundled_index_matches_parser(self):
+        self.assertEqual(DESTINATION.read_text(encoding="utf-8"), render(),
+                         "请运行 python -m scripts.generate_command_index 同步随包命令索引")
+        instructions = (DESTINATION.parents[1] / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("references/index.md", instructions)
+        self.assertIn(f"对应 CLI `{__version__}`", instructions)
+
     def schema(self, path):
         return self.invoke(["schema", *path.split()])["data"]
 

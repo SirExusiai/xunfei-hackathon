@@ -4,11 +4,12 @@ XJTU Agent CLI 是基于 [XJTUToolBox](https://github.com/yan-xiaoo/XJTUToolBox)
 
 ## 安装和登录
 
-安装 Python 3.11 或更高版本，在本项目目录打开终端，运行：
+从 [GitHub Releases](https://github.com/SirExusiai/xunfei-hackathon/releases/latest) 下载对应系统的压缩包，完整解压。把含 `xjtu.exe` 或 `xjtu` 的目录加入 PATH，重新打开终端和 Agent。保留同级的 `_internal` 目录。发行包无需另装 Python。
+
+源码安装需要 Python 3.11 或更高版本，在项目目录运行 `python -m pip install ".[live]"`。两种安装方式都可以直接查询。
 
 ```console
-python -m pip install ".[live]"
-xjtu auth login --qr
+xjtu auth login --service attendance --qr
 xjtu schedule today
 ```
 
@@ -71,7 +72,8 @@ xjtu agenda --next 7 --include lectures --include fairs --export-ics week.ics
 | 看下周课表、近期教学调整公告 | `xjtu schedule week --next`、`xjtu schedule changes` |
 | 查考试、成绩、考勤 | `xjtu exams list`、`xjtu grades list`、`xjtu attendance records` |
 | 看未交作业 | `xjtu lms assignments list --pending` |
-| 到学校页面交作业 | `xjtu lms assignments submit 作业编号 --open` |
+| 预览作业文件 | `xjtu lms assignments submit 作业编号 --file 报告.pdf --preview --json` |
+| 到学校页面手动交作业 | `xjtu lms assignments submit 作业编号 --open` |
 | 保存一门课的课件、作业附件和可下载回放 | `xjtu lms archive --course-id 课程编号 --output local-exports/课程.zip` |
 | 找空闲教室 | `xjtu classrooms search --campus 兴庆校区 --section 3` |
 | 预览图书馆预约 | `xjtu library reserve --area 区域码 --seat 座位号 --preview` |
@@ -91,9 +93,20 @@ xjtu auth login --service library --network webvpn --qr
 xjtu library booking --json
 ```
 
-用 `xjtu auth accounts` 查看账号别名和已保存的网络。用 `xjtu --network direct schedule today` 单次指定直连。用 `xjtu auth logout --network webvpn` 只退出 WebVPN，省略网络会清除当前别名的全部本地会话。
+用 `xjtu auth accounts` 查看账号别名和已保存的网络。只想指定本次查询时，用 `xjtu --profile 本科 --network direct schedule today`。要切换默认账号时，用 `xjtu auth use 本科`。如果目标会话损坏，原来的选择会保留。用 `xjtu auth logout --network webvpn` 只退出 WebVPN，省略网络会清除当前别名的全部本地会话。
 
 ## 先预览，再办理
+
+原生包内置 Playwright 驱动。自动交作业需本机已安装 Edge、Chrome 或受支持的 Chromium，并能打开桌面浏览器。可用 `xjtu doctor --browser --json` 在离线表单中检查文件上传，不读取账号。源码版还需安装 `python -m pip install ".[browser]"`。
+
+先用 `xjtu lms assignments list --pending` 找到作业编号。下面以 201 为例。运行第一条后核对账号、课程、作业和文件，确认无误再将第二条中的“预览编号”替换为 `meta.action.preview_id` 的值。
+
+```console
+xjtu lms assignments submit 201 --file 报告.pdf --preview --json
+xjtu lms assignments submit 201 --file 报告.pdf --confirm --preview-id 预览编号 --json
+```
+
+CLI 会在临时浏览器中选文件、保存并复查学校的提交状态。若结果未确认，用 `xjtu lms assignments show 201` 复查，不要再次上传。
 
 预约、取消、切换图书馆校区和交作业文件时，先加 `--preview`。核对别名、目标和影响后，把它换成 `--confirm --preview-id 预览编号`。编号十分钟内有效，只能用一次。评教用 `evaluations preview` 预览，再用 `evaluations submit` 传入相同答卷和确认参数。
 
@@ -101,9 +114,11 @@ JSON 成功时看 `meta.action`，失败时看 `error.action`。打开校方页�
 
 ## 查作业和归档课程
 
-用 `xjtu schema --json` 查看命令树。Agent 可用 `xjtu schema lms assignments list --json` 离线读取参数和使用限制，无需登录。若按学期查作业返回 `meta.unmapped_courses` 大于零，去掉 `--term` 补查学期未知的课程。
+全部命令与参数见[离线命令索引](skills/xjtu-campus/references/index.md)。若当前程序与文档不符，可用 `xjtu schema lms assignments list --json` 查看单条命令的参数和限制。若按学期查作业返回 `meta.unmapped_courses` 大于零，去掉 `--term` 补查学期未知的课程。
 
-`xjtu auth status --all` 离线列出各站点和 WebVPN 网关（gateway）。已保存的票据仍可能过期，需要在线核验时用 `auth refresh`。作业列表按上海时间筛选，起止日期均包含在内。无截止时间和提交状态未知可分别用 `--undated`、`--unknown` 查看。用 `xjtu lms clear-cache` 清除当前别名的课程及作业缓存。
+`xjtu auth status --all` 离线列出各站点和 WebVPN 网关（gateway）。如果只有一份会话异常，另一份仍可读取，异常网络会标为 `invalid`。遇到网络标记不匹配时，请核对账号和所选网络，无需反复扫码。已保存的票据仍可能过期，需要在线核验时用 `auth refresh`。
+
+作业列表按上海时间筛选，起止日期均包含在内。无截止时间和提交状态未知可分别用 `--undated`、`--unknown` 查看。用 `xjtu lms clear-cache` 清除当前别名的课程及作业缓存。
 
 ```console
 xjtu lms assignments list --term current --pending --due-from 2026-12-14 --due-to 2026-12-20
@@ -119,6 +134,8 @@ xjtu lms archive --course-id 102 --skip-video --max-bytes 50000000 --resume --ou
 
 把整个 [xjtu-campus](skills/xjtu-campus) 目录复制到 Agent 的技能目录，然后重新打开会话。
 
+Agent 直接执行业务命令。只有业务返回未登录、登录过期或需要 WebVPN 时，才离线检查对应账号和网络的状态，再请本人登录。错误提示会指明站点，例如默认课表用 `attendance`，思源学堂作业用 `lms`。已有本地状态目录时，CLI 每 7 天随一次成功的真实查询返回 `meta.cli_version`，供 Agent 与随包版本比对。全程无需额外启动版本命令或联网检查更新。
+
 | Agent | 技能位置 |
 | --- | --- |
 | Codex | 项目下的 `.agents/skills/xjtu-campus/` |
@@ -131,6 +148,8 @@ xjtu lms archive --course-id 102 --skip-video --max-bytes 50000000 --resume --ou
 没有校园账号也可以在源码目录运行 `python demo/run.py`，观看使用虚构数据的七天复习计划。时间不完整的任务会列为待核实，排不下的任务会显示还需多少小时。已登录 Codex CLI 时，运行 `python demo/run.py --agent` 可观看 Agent 自行选择和组合命令。
 
 ## 开发与验证
+
+修改命令或参数后运行 `python -m scripts.generate_command_index` 更新随包索引。离线测试会检查索引与 CLI 的一致性。
 
 `Repository sanity` 使用 Python 3.11 构建并安装 CLI，检查仓库结构和本地文件是否被误跟踪，然后运行现有的离线测试。`PR checklist` 检查作者确认单。本地命令与提交要求见[贡献指南](CONTRIBUTING.md)。
 

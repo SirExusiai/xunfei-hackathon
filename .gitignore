@@ -111,3 +111,4 @@ storage-state.json
 *.sqlite3-*
 session.db
 session.db-*
+.xjtu-version-check
