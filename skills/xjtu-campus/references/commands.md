@@ -77,7 +77,7 @@
 | `xjtu venues orders`、`xjtu venues cancel 订单编号 --preview` | 查订单，按编号核对要取消的场次、价格和状态 |
 | `xjtu venues pay 订单编号 --open --wait 180` | 打开本人预订中订单的官方支付页；本人核对金额并付款。--wait 复核同一订单的新状态。付款凭证以支付渠道为准 |
 | `xjtu evaluations list` | 列出本人待评和已评的本科 QMS 问卷。可用 `auth login --service qms` 单独验证 |
-| `xjtu evaluations preview 问卷编号 --percent 85 --comment "本人评语"` | 逐题核对 review 中的题干、选项、分值及评语。单选与矩阵按实际分值范围插值后取最近项。多选、缺分、同分或等距时请本人到学校页面选择。经本人确认，用相同参数调用 `evaluations submit` 并加 --confirm --preview-id 预览编号 |
+| `xjtu evaluations preview 问卷编号 --percent 85 --comment "本人评语"` | 100 表示最高评价。单选和矩阵默认小值更优，两端文字明确为低分差、高分好时按正向计分。数字打分取值越大越好。向本人逐题展示 review 中的题干、选项、分值及评语。多选、方向冲突、缺分、同分、等距或选项不符合本人意愿时，交由本人在学校页面选择。经本人确认，用相同参数调用 `evaluations submit` 并加 --confirm --preview-id 预览编号 |
 | `xjtu card recharge --open --amount 20.00 --wait 180` | 进入校方充值说明，在移动交通大学完成支付。查找本人新出现、金额吻合的充值或圈存流水。在未核对时只返回 requires_user_action |
 | `xjtu lms assignments submit 201 --open` | 在已发布作业的学校页面办理；在自己的浏览器中使用同一账号。提交后用 `lms assignments show 201` 核对状态 |
 | `xjtu lms assignments submit 201 --file 实验报告.pdf --preview` | 仅处理明确未交的作业。核对作业、文件名、大小和 SHA-256。支持多次传 --file。本人确认后必须带本次 --preview-id。原生包内置驱动，可用本机 Edge、Chrome 或 Chromium。Python 版安装 `.[live,browser]`。仅用户要求诊断时用 `xjtu doctor --browser --json` 检查离线表单 |
