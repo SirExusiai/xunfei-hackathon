@@ -91,6 +91,7 @@ settings.local.*
 xjtu-qr-*/
 xjtu-captcha-*/
 .xjtu-archive-*/
+.xjtu-parts-*/
 local-exports/
 login.png
 login-qr*.png

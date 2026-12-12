@@ -17,7 +17,7 @@ def publish_new(temp, path):
         raise CampusError("FILE_EXISTS", "目标文件已存在，请选择新的文件名。", 6) from None
 
 
-def save_file(destination, chunks, *, expected_size=None):
+def save_file(destination, chunks, *, expected_size=None, max_bytes=None):
     path = Path(destination)
     temp = None
     try:
@@ -26,6 +26,8 @@ def save_file(destination, chunks, *, expected_size=None):
         with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
             temp = Path(handle.name)
             for chunk in chunks:
+                if max_bytes is not None and handle.tell() + len(chunk) > max_bytes:
+                    raise CampusError("UPSTREAM_FORMAT", "下载超过预检字节上限，已停止归档。", 4)
                 handle.write(chunk)
             size = handle.tell()
         if expected_size is not None and int(expected_size) >= 0 and size != int(expected_size):

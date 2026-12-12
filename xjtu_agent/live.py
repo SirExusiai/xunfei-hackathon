@@ -183,7 +183,8 @@ class LiveCampus(CampusServices, ServiceActions):
             raise CampusError("ACCESS_DENIED", "附件未获准下载。", 5)
         with self.session.get(f"{LMSUtil.BASE_URL}/api/uploads/{int(upload['id'])}/blob", stream=True) as response:
             response.raise_for_status()
-            return save_file(path, response.iter_content(65536), expected_size=upload["size"])
+            return save_file(path, response.iter_content(65536), expected_size=upload["size"],
+                             max_bytes=upload.get("max_bytes"))
 
     def archive(self, args):
         from .archive import make_archive
@@ -232,7 +233,8 @@ class LiveCampus(CampusServices, ServiceActions):
                     raise CampusError("UPSTREAM_FORMAT", "回放站点未提供有效的 HTTPS 下载地址。", 4)
                 with self.session.get(url, stream=True) as response:
                     response.raise_for_status()
-                    return save_file(args.output, response.iter_content(65536), expected_size=track["size"])
+                    return save_file(args.output, response.iter_content(65536), expected_size=track["size"],
+                                     max_bytes=getattr(args, "max_bytes", None))
         raise CampusError("ACCESS_DENIED", "该回放没有允许下载的指定轨道。", 5)
 
 

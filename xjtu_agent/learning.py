@@ -27,12 +27,13 @@ def cached(session, args, key, ttl, loader):
 
 def courses(session, args, api):
     def load():
-        return [dict(id=r["id"], course=r["name"], term=term_code(r)) for r in api.get_my_courses()]
+        return [dict(id=r["id"], course=r["name"], term=term_code(r),
+                     start_date=r.get("start_date"), end_date=r.get("end_date")) for r in api.get_my_courses()]
 
-    rows = cached(session, args, "courses", 21600, load)
+    rows = cached(session, args, "courses:v2", 21600, load)
     term = getattr(args, "term", None)
     if not term:
-        return [dict(id=r["id"], course=r["course"]) for r in rows]
+        return rows
     if term == "current":
         term = getattr(session, "academic_term", None)
         if term and re.fullmatch(r"[0-9]{4}-[0-9]{4}-[1-3]", str(term)):

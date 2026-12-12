@@ -119,7 +119,7 @@ class CampusTests(unittest.TestCase):
                    ("GET", "/api/courses/1/activities"): {"activities": [activity, dict(type="lesson")]},
                    ("GET", "/api/activities/2"): {**activity, "submit_by_group": False, "user_submit_count": 0, "end_time": "2026-12-15T12:00:00Z"}}
         self.transport(answers)
-        self.assertEqual(self.schema("courses"), [dict(id=1, course="数学")])
+        self.assertEqual(self.schema("courses"), [dict(id=1, course="数学", term=None, start_date=None, end_date=None)])
         task = self.schema("assignments")[0]
         self.assertEqual((task["status"], task["due_at"]), ("pending", "2026-12-15T20:00:00+08:00"))
         answers[("GET", "/api/activities/2")].update(submit_by_group=True, group_id=8)
