@@ -13,7 +13,7 @@ from .campus_services import CampusServices, public_query
 from .exports import save_file
 from .service_actions import ServiceActions
 from .upstream.qms import QMSError
-from .upstream.venue import VenueAPIError
+from .upstream.venue import VenueAPIError, VenueBookingTimeError
 from .core import CampusError, days, expired, invalid, lesson, local_timestamp, unavailable
 from .upstream.attendance.attendance import Attendance
 from .upstream.auth.util import ServerError
@@ -345,8 +345,12 @@ def run(operation, args, saved=None):
         if operation in WRITES_AND_HANDOFFS and exc.response is not None and exc.response.status_code >= 500:
             raise CampusError("ACTION_UNVERIFIED", "学校服务异常，请先核对办理记录再重试。", 4) from None
         raise CampusError("UPSTREAM_ERROR", "校园站点返回 HTTP 错误。", 4) from None
-    except (QMSError, VenueAPIError):
-        raise CampusError("UPSTREAM_ERROR", "学校业务系统未接受操作，请核对开放时间、问卷要求和登录状态。", 4) from None
+    except VenueBookingTimeError as exc:
+        raise CampusError("VENUE_BOOKING_TIME", str(exc), 4) from None
+    except VenueAPIError:
+        raise CampusError("UPSTREAM_ERROR", "体育场馆系统返回了无法识别的提示页，请在校方场馆页面查看通知。", 4) from None
+    except QMSError:
+        raise CampusError("UPSTREAM_ERROR", "学校评教系统未接受操作，请核对问卷要求和登录状态。", 4) from None
     except requests.RequestException:
         if operation in WRITES_AND_HANDOFFS:
             raise CampusError("ACTION_UNVERIFIED", "连接中断，请先核对学校记录，再决定是否重试。", 4) from None

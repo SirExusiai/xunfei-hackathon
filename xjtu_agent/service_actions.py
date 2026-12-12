@@ -11,7 +11,7 @@ from .upstream.card.campus_card import CampusCard
 from .upstream.library.seats import BASE_URL as LIBRARY_URL, Library, cancel_seat, reserve_seat
 from .upstream.lms.lms import LMSUtil
 from .upstream.qms import QMSAutoJudge
-from .upstream.venue import VenueUtil
+from .upstream.venue import VenueAPIError, VenueUtil
 
 
 class ServiceActions:
@@ -129,8 +129,12 @@ class ServiceActions:
         if order is None:
             raise invalid("未找到本人的这笔订单。")
         if order.status != 2:
-            api.cancel_order(order.orderid)
-            if not any(o.orderid == args.id and o.status == 2 for o in api.get_orders()):
+            try:
+                api.cancel_order(order.orderid)
+                cancelled = any(o.orderid == args.id and o.status == 2 for o in api.get_orders())
+            except VenueAPIError:
+                raise CampusError("ACTION_UNVERIFIED", "取消请求发出后场馆系统返回提示页，请先查 venues orders，勿重复取消。", 4) from None
+            if not cancelled:
                 raise CampusError("ACTION_UNVERIFIED", "学校尚未确认取消，请先查 venues orders。", 4)
         return dict(id=args.id, status="cancelled")
 

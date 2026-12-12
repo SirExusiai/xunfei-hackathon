@@ -6,21 +6,27 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import re
+import unicodedata
 
+from lxml import html
 import requests
-
-_log = logging.getLogger("default")
 
 
 class VenueAPIError(Exception):
-    """Venue API failure with a user-friendly message.
+    """学校返回了场馆提示页，不能当作业务数据使用。"""
 
-    Raised when the server returns an HTML notice page (e.g. "not in
-    booking hours") instead of the expected JSON payload.
-    """
+
+class VenueBookingTimeError(VenueAPIError):
+    """只携带本地生成的原因和经校验的校方时段，排除网页原文。"""
+
+
+_BOOKING_TIME = r"预[订定约](?:时间|时段)"
+_LIMIT = re.compile(rf"(?:不在|未在|非|不是|超出|未进入|不属于)[^。!?,;]{{0,10}}{_BOOKING_TIME}"
+                    rf"|{_BOOKING_TIME}(?:限制|未开始|已过|已截止)")
+_CLOCK = r"(?:(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?|24:00)"
+_HOURS = re.compile(rf"(?:{_BOOKING_TIME}|开放时间)(?:段|为|是|从|每天|每日|:|开始)*"
+                    rf"({_CLOCK})(?:至|到|[-–—~]+)({_CLOCK})(?![0-9:])")
 
 
 class VenueInfo:
@@ -128,35 +134,43 @@ class VenueUtil:
         headers.setdefault("User-Agent", self.UA)
         r = self.session.request(method, url, headers=headers, timeout=30, **kwargs)
         # 非开放时间等场景：服务器返回 200 + HTML 提示页而非 JSON。
-        if r.status_code == 200:
-            ctype = (r.headers.get("Content-Type") or "").lower()
-            if "json" not in ctype and ("html" in ctype or r.text.lstrip().startswith("<")):
-                msg = self._extract_html_message(r)
-                raise VenueAPIError(msg or "服务暂时不可用")
+        body = r.content.removeprefix(b"\xef\xbb\xbf").lstrip()
+        is_html = "html" in r.headers.get("Content-Type", "").lower()
+        if r.status_code == 200 and (body.startswith(b"<") or (is_html and not body.startswith((b"[", b"{")))):
+            self.check_booking_time(self.parse_page(r))
+            raise VenueAPIError()
         return r
 
     @staticmethod
-    def _extract_html_message(r: requests.Response) -> str:
-        """Try to pull the human-readable notice out of an HTML page."""
-        text = r.text
-        for enc in ("utf-8", "gbk", "gb2312"):
-            try:
-                decoded = r.content.decode(enc)
-                if "<title>" in decoded or "<body" in decoded:
-                    text = decoded
-                    break
-            except (UnicodeDecodeError, LookupError):
-                continue
-        m = re.search(r"<title>(.*?)</title>", text, re.DOTALL | re.IGNORECASE)
-        if m:
-            t = m.group(1).strip()
-            if t:
-                return t
-        # fallback: first meaningful text node
-        body = re.sub(r"<script.*?</script>", "", text, flags=re.DOTALL | re.IGNORECASE)
-        body = re.sub(r"<[^>]+>", " ", body)
-        body = re.sub(r"\s+", " ", body).strip()
-        return body[:80] if body else ""
+    def parse_page(r: requests.Response) -> html.HtmlElement:
+        """提示页可能用 GBK，即使 HTTP 头未声明或声明有误。"""
+        try:
+            text = r.content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = r.content.decode("gb18030", errors="replace")
+        return html.document_fromstring(text)
+
+    @staticmethod
+    def check_booking_time(page: html.HtmlElement) -> None:
+        """同时检查标题和正文。只输出可识别的原因和时间，避免回显个人信息。"""
+        title = page.findtext(".//title") or ""
+        nodes = page.xpath("//body//text()[not(ancestor::script or ancestor::style or ancestor::template)]")
+        text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", title + "。" + "".join(nodes)))
+        if not re.search(_BOOKING_TIME, text):
+            return
+        hours = _HOURS.search(text)
+        if re.search(rf"(?:未到|没到)(?:可)?{_BOOKING_TIME}|{_BOOKING_TIME}(?:未到|尚未开始)", text):
+            reason = "体育场馆未到可预订时间"
+        elif re.search(rf"(?:已过|超过)(?:可)?{_BOOKING_TIME}|{_BOOKING_TIME}已结束", text):
+            reason = "体育场馆预订时间已结束"
+        elif hours or re.search(_BOOKING_TIME, title) or _LIMIT.search(text):
+            reason = "体育场馆当前受预订时间限制"
+        else:
+            # 订单页中也有“预订时间”字段，单独出现的字段名不代表限制。
+            return
+        if hours:
+            reason += f"，校方提示的时段为 {hours[1]}–{hours[2]}"
+        raise VenueBookingTimeError(reason + "。请在开放时段查询。")
 
     # ------------------------------------------------------------------
     # 场馆列表

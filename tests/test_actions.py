@@ -1,4 +1,6 @@
 """本科事务的 CLI 合同、状态复查及公开通知。所有写入使用隔离数据。"""
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import unittest
 from types import SimpleNamespace
@@ -9,6 +11,7 @@ from zipfile import ZipFile
 from test_extensions import ExtensionCase
 from test_live import LIVE, reply
 from xjtu_agent import notices, store
+from xjtu_agent.cli import main
 from xjtu_agent.core import CampusError
 
 if LIVE:
@@ -337,6 +340,111 @@ class LiveActions(ExtensionCase):
             self.assertEqual(self.invoke([*args, "--file", "report.txt", "--confirm"])["data"]["status"], "submitted")
             self.invoke([*args, "--file", "report.txt", "--confirm"], 2)
             self.assertEqual(form.call_count, 2)
+
+    def test_venue_booking_notice_in_title_does_not_trigger_login(self):
+        self.login("venue")
+        before = store.read()
+        page = "<html><title>未到可预订时间</title><body>账号 fixture-user</body></html>"
+        sent = self.transport(lambda req, **kw: reply(req, page))
+        with patch.object(auth, "authorize", side_effect=AssertionError("时间限制不应触发重新登录")):
+            result = self.invoke(["venues", "list"], 4)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["error"]["code"], "VENUE_BOOKING_TIME")
+            self.assertIn("未到可预订时间", result["error"]["message"])
+            self.assertNotIn("fixture-user", result["error"]["message"])
+            self.assertNotIn("00:00", result["error"]["message"])
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["venues", "list"]), 4)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue().strip(), result["error"]["message"])
+        self.assertEqual(sent.call_count, 2)
+        self.assertEqual(store.read(), before)
+
+    def test_venue_booking_hours_in_gbk_body_survive_generic_title(self):
+        self.login("venue")
+        def respond(req, **kw):
+            page = """<title>系统提示</title><script>预订时间 00:00-01:00</script>
+                <body>用户 fixture-user <div>当前不在可预<b>订时间</b>内</div>
+                <p>预订时间为&nbsp;07：30 至 22：00</p>
+                <input value="fixture-cookie">token=fixture-private</body>"""
+            response = reply(req, "")
+            response._content = page.encode("gbk")
+            response.encoding = "ISO-8859-1"
+            response.headers["Content-Type"] = "text/html"
+            return response
+        self.transport(respond)
+        for cmd in ("venues list", "venues slots --venue-id 1", "venues orders",
+                    "venues book --venue-id 1", "auth status --service venue --check"):
+            with self.subTest(cmd=cmd):
+                error = self.invoke(cmd.split(), 4)["error"]
+                self.assertEqual(error["code"], "VENUE_BOOKING_TIME")
+                self.assertIn("07:30", error["message"])
+                self.assertIn("22:00", error["message"])
+                for unsafe in ("fixture", "token", "<", "00:00"):
+                    self.assertNotIn(unsafe, error["message"])
+
+    def test_venue_unknown_page_does_not_echo_or_invent_restrictions(self):
+        self.login("venue")
+        page = """<title>fixture-private</title><style>/* 非预订时间 */</style>
+                  <body>维护中<table><tr><th>预订时间</th></tr></table></body>"""
+        self.transport(lambda req, **kw: reply(req, page))
+        error = self.invoke(["venues", "list"], 4)["error"]
+        self.assertEqual(error["code"], "UPSTREAM_ERROR")
+        self.assertIn("场馆", error["message"])
+        for unexpected in ("fixture", "预订时间", "问卷"):
+            self.assertNotIn(unexpected, error["message"])
+
+    def test_venue_content_and_login_take_precedence_over_labels(self):
+        self.login("venue")
+        def respond(req, **kw):
+            response = reply(req, page)
+            response.headers["Content-Type"] = content_type
+            return response
+        self.transport(respond)
+        content_type = "application/json"
+        page = "\ufeff<p>当前时间不在场馆预订时间内。</p>"
+        self.assertEqual(self.invoke(["venues", "list"], 4)["error"]["code"], "VENUE_BOOKING_TIME")
+        content_type = "text/html"
+        page = [{"id": "1", "name": "体育馆"}]
+        self.assertEqual(self.invoke(["venues", "list"])["data"][0]["name"], "体育馆")
+        page = '<input name="userno" value="fixture"><p>预订时间为08:00-19:00</p>'
+        self.assertTrue(self.invoke("auth status --service venue --check".split())["data"]["verified"])
+        page = '<form><input name="execution"><input name="password"></form><p>非预订时间</p>'
+        with patch.object(auth, "authorize", side_effect=CampusError("AUTH_EXPIRED", "过期", 3)):
+            self.assertEqual(self.invoke(["venues", "list"], 3)["error"]["code"], "AUTH_EXPIRED")
+
+    def test_venue_open_pages_and_restriction_mid_pagination(self):
+        self.login("venue")
+        last = []
+        def respond(req, **kw):
+            self.assertTrue(urlsplit(req.url).path.endswith("/productData.html"))
+            page = parse_qs(urlsplit(req.url).query)["page"][0]
+            self.assertIn(page, ("1", "2"))
+            response = reply(req, [dict(id=str(i), name="场馆" + str(i), address="校内")
+                                   for i in range(1, 9)] if page == "1" else last)
+            response.headers["Content-Type"] = "text/plain;charset=UTF-8"
+            return response
+        self.transport(respond)
+        data = self.invoke(["venues", "list"])["data"]
+        self.assertEqual(len(data), 8)
+        self.assertEqual(data[-1], dict(id=8, name="场馆8", address="校内"))
+        last = "<p>今日预订时间已结束</p>"
+        result = self.invoke(["venues", "list"], 4)
+        self.assertNotIn("data", result)
+        self.assertEqual(result["error"]["code"], "VENUE_BOOKING_TIME")
+        self.assertIn("已结束", result["error"]["message"])
+
+    def test_venue_cancel_notice_never_replays_submission(self):
+        self.login("venue")
+        def respond(req, **kw):
+            if req.method == "GET":
+                return reply(req, [dict(orderid="o", status=1, price=10)])
+            return reply(req, "<title>不在预订时间内</title>")
+        sent = self.transport(respond)
+        error = self.invoke("venues cancel o --confirm".split(), 4)["error"]
+        self.assertEqual(error["code"], "ACTION_UNVERIFIED")
+        self.assertIn("venues orders", error["message"])
+        self.assertEqual([c.args[0].method for c in sent.call_args_list], ["GET", "POST"])
 
     def test_venue_write_is_scoped_and_verified(self):
         self.login("venue")
