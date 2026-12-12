@@ -33,7 +33,8 @@
 | `xjtu lms replays download --lesson-id 401 --track-id 501 --output 演示.y4m` | 按选定轨道下载。示例编号用于 Mock。真实文件扩展名依据 tracks 的 media_type 选择 |
 | `xjtu library floors`、`xjtu library areas --floor xingqing2floor` | 获取校区、楼层码和区域码。east 为兴庆、west 为雁塔、inno 为创新港 |
 | `xjtu library seats --area 区域码 --available`、`xjtu library booking` | 查看座位编号及可用性、本人当前预约。无预约返回 null |
-| `xjtu card balance`、`xjtu card transactions --from 2026-12-07 --to 2026-12-12` | 金额以分为单位；流水支持 --page、--page-size，total 为总数，records 为当页结果 |
+| `xjtu card balance`、`xjtu card transactions --from 2026-12-07 --to 2026-12-12` | 金额以分为单位。流水支持 --page、--page-size，total 为总数，records 为当页结果 |
+| `xjtu auth login --service card --network direct` | 教务扫码后先查询。若校园卡仍需认证，请本人在交互终端运行此命令，沿用提示中的账号别名。校园卡不支持单独扫码或 WebVPN。不要索取密码或验证码，认证成功后只重试原只读查询 |
 | `xjtu fitness years`、`xjtu fitness scores --year 2026` | 用 years 的 year_num 查询体测总分 total_score、等级 total_grade 及各 items |
 
 课表默认通过考勤系统及教学周换算。从本科教务取课表可显式加 `--source jwxt`。区分固定课表和临时调停课。研究生可以查询课表、成绩、考勤和 LMS；本科教务考试和教室接口有身份限制。

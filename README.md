@@ -36,6 +36,8 @@ xjtu schedule today
 
 每级命令均可加 `--help` 查看参数。加 `--json` 可获得机器可读结果。课程编号来自 `xjtu lms courses`。找图书馆座位时，依次用 `library floors`、`library areas --floor 楼层码`、`library seats --area 区域码 --available`。多账号、体测、回放下载及其他用法见[中文命令参考](skills/xjtu-campus/references/commands.md)。
 
+校园卡仅支持直连。教务扫码后先试 `xjtu card balance`。若提示单独验证，请在个人终端运行 `xjtu auth login --service card --network direct`，按提示完成密码登录后再查余额。
+
 图书馆需要校园网。校外或遇到 `WEBVPN_REQUIRED` 时，用同一账号扫码登录 WebVPN，再查预约。直连和 WebVPN 的会话分别保存。
 
 ```console

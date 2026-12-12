@@ -242,7 +242,15 @@ def _json_object(response: requests.Response, operation: str) -> dict[str, Any]:
     return payload
 
 
+def check_card_auth(payload: dict[str, Any]) -> None:
+    """沿用上游 CampusCardSession 的登录失效判据，不透传原始消息。"""
+    message = str(payload.get("message") or "")
+    if str(payload.get("code")) == "401" or "其他设备" in message or "未登录" in message:
+        raise ServerError(401, "校园卡需要重新认证")
+
+
 def _require_success(payload: dict[str, Any], operation: str) -> None:
+    check_card_auth(payload)
     if "code" not in payload or str(payload.get("code")) != "200":
         code = payload.get("code", 1)
         message = payload.get("message") or "业务请求失败"

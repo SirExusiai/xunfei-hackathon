@@ -33,12 +33,22 @@ class AttendanceQRCodeLogin(QRCodeLoginMixin, AttendanceNewLogin):
     """保留考勤登录的站点票据交换。"""
 
 
+class CardLogin(NewLogin):
+    def postLogin(self, login_response):
+        try:
+            CardLaunch(self.session).initialize(login_response.url)
+        except ServerError as exc:
+            if str(exc.code) == "401":
+                raise expired() from None
+            raise
+
+
 VENUE_LOGIN = ("https://org.xjtu.edu.cn/openplatform/oauth/authorize?responseType=code&scope=user_info&appId=1659&state=1"
                "&redirectUri=http://202.117.17.144:8080/web/cas/oauth2url.html")
 
 FITNESS_HOST = urlsplit(FITNESS_LOGIN_URL).hostname
 SITE_URLS = dict(qms="https://qms.xjtu.edu.cn/quality-client/my/tasks", venue=VENUE_LOGIN, lms=LMS_LOGIN_URL, library=LIBRARY_LOGIN_URL, fitness=FITNESS_LOGIN_URL,
-                 card=CAMPUS_CARD_LOGIN_URL, gateway=WEBVPN_LOGIN_URL)
+                 gateway=WEBVPN_LOGIN_URL)
 
 
 def vpn_url(url):
@@ -136,6 +146,10 @@ class Session(requests.Session):
                 headers["Referer"] = vpn_url(headers["Referer"])
             kwargs["headers"] = headers
         response = super().request(method, url, **kwargs)
+        if self.authenticating and urlsplit(response.url).hostname == "ncard.xjtu.edu.cn":
+            if response.status_code == 401:
+                raise expired()
+            response.raise_for_status()
         # 体测登录回调和初始化也可能返回网关错误，优先保留 HTTP 状态，避免误判会话失效。
         if 500 <= response.status_code < 600 and FITNESS_HOST in (urlsplit(url).hostname, urlsplit(response.url).hostname):
             response.raise_for_status()
@@ -261,6 +275,9 @@ def authorize(session, site, *, interactive=False, captcha=False, qr=False):
         if site == "attendance":
             session.headers.pop("X-Business-Token", None)
             driver = (AttendanceQRCodeLogin if qr else AttendanceNewLogin)(session, is_postgraduate=graduate)
+        elif site == "card":
+            session.headers.pop("Synjones-Auth", None)
+            driver = CardLogin(CAMPUS_CARD_LOGIN_URL, session=session)
         else:
             url = SITE_URLS.get(site, GMIS_LOGIN_URL if graduate else JWXT_LOGIN_URL)
             driver = (NewQRCodeLogin if qr else NewLogin)(url, session=session)
@@ -290,8 +307,6 @@ def authorize(session, site, *, interactive=False, captcha=False, qr=False):
                 raise expired() from None
         for _ in range(8):
             if state == LoginState.SUCCESS:
-                if site == "card":
-                    CardLaunch(session).initialize()
                 if site == "fitness":
                     response = session.get(FITNESS_LOGIN_URL, timeout=20)
                     response.raise_for_status()

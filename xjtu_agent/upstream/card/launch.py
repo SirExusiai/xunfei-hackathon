@@ -2,7 +2,7 @@
 from urllib.parse import parse_qs, unquote, urlparse
 from ..auth.util import ServerError
 from ..auth.constant import CAMPUS_CARD_LOGIN_URL
-from .campus_card import CardProfile
+from .campus_card import CardProfile, check_card_auth
 
 class CardLaunch:
     TOKEN_URL = "https://ncard.xjtu.edu.cn/berserker-auth/oauth/token"
@@ -26,6 +26,7 @@ class CardLaunch:
             raise ServerError(1, "校园卡用户资料返回了无法解析的数据") from exc
         if not isinstance(payload, dict):
             raise ServerError(1, "校园卡用户资料返回的数据格式错误")
+        check_card_auth(payload)
         if "code" in payload and str(payload["code"]) != "200":
             raise ServerError(1, "校园卡用户资料查询失败")
 
@@ -47,17 +48,11 @@ class CardLaunch:
         self.student_no = values["sno"]
         self.card_account = values["cardAccount"]
 
-    def _complete_login(self) -> bool:
-        response = self.session.get(CAMPUS_CARD_LOGIN_URL, allow_redirects=True, timeout=20)
-        if self._try_ticket(response.url):
-            return True
-        response = self.session.get(CAMPUS_CARD_LOGIN_URL, allow_redirects=True, timeout=20)
-        return self._try_ticket(response.url)
-
     def _try_ticket(self, url: str) -> bool:
-        if "ticket=" not in url or urlparse(url).netloc != "ncard.xjtu.edu.cn":
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.netloc != "ncard.xjtu.edu.cn":
             return False
-        ticket = unquote(parse_qs(urlparse(url).query).get("ticket", [""])[0])
+        ticket = unquote(parse_qs(parsed.query).get("ticket", [""])[0])
         if not ticket:
             return False
         token_response = self.session.post(
@@ -75,22 +70,29 @@ class CardLaunch:
             },
             timeout=20,
         )
-        try:
-            token = token_response.json().get("access_token")
-        except ValueError:
-            return False
-        if not token:
-            return False
+        payload = token_response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("校园卡票据兑换响应格式错误")
+        check_card_auth(payload)
+        token = payload.get("access_token")
+        if not isinstance(token, str) or not token.strip():
+            raise ServerError(1, "校园卡未能完成票据兑换")
         self.access_token = token
         self._store_token()
         self._load_user_profile()
         return True
 
-
     def __init__(self, session):
         self.session = session
 
-    def initialize(self):
-        if not self._complete_login():
-            raise ServerError(401, "校园卡登录尚未完成。")
+    def initialize(self, callback_url=""):
+        # CAS 可能在首次跳转就带回一次性票据。没有票据时才重新访问校园卡入口。
+        if not self._try_ticket(callback_url):
+            # 保留上游对无票据中间页的有限重试，不重复兑换同一张票据。
+            for _ in range(2):
+                response = self.session.get(CAMPUS_CARD_LOGIN_URL, allow_redirects=True, timeout=20)
+                if self._try_ticket(response.url):
+                    break
+            else:
+                raise ServerError(401, "校园卡登录尚未完成。")
         return CardProfile(self.user_name, self.student_no, self.card_account)
