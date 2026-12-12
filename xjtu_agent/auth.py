@@ -240,11 +240,17 @@ def _wait_for_scan(driver, window, timeout=120):
 
 
 def scan(driver, opts):
+    session = getattr(driver, "session", None)
+    from_query = getattr(session, "for_query", False) is True
+    if from_query and getattr(session, "scan_id", None):
+        raise CampusError("INTERACTION_REQUIRED", "网关扫码后站点仍要求本人验证，本次查询不再申请二维码。", 3)
     no_display = "当前环境无法显示扫码窗口。请本人在本机交互终端运行相同的登录命令。"
     with ExitStack() as stack:
         window = qr_popup.open_window()
         if window:
             stack.callback(window.close)
+        elif from_query:
+            raise CampusError("INTERACTION_REQUIRED", "无法显示扫码窗口，请允许 Agent 在本人桌面运行。", 3)
         else:
             require_terminal(no_display)
         image = driver.get_qrcode_image()
@@ -254,6 +260,8 @@ def scan(driver, opts):
             if window:
                 stack.close()
                 window = None
+                if from_query:
+                    raise CampusError("INTERACTION_REQUIRED", "扫码窗口显示失败，本次登录已停止。", 3)
                 require_terminal(no_display)
             directory = stack.enter_context(TemporaryDirectory(prefix="xjtu-qr-"))
             path = Path(directory) / "login.png"
@@ -534,7 +542,8 @@ def _resume(args, saved):
         updated["identity"] = data.get("identity") or getattr(session, "verified_id", None)
         if not store.save(role, updated, previous=version, profile=args.profile, owner=args.owner):
             state.changed()
-        store.use(args.profile, args.network)
+        if not getattr(args, "for_query", False):
+            store.use(args.profile, args.network)
         return True
 
 
@@ -574,7 +583,9 @@ def _new_login(args):
     with Session(args.role, initial) as session:
         session.pair = credentials.read_file(path, args.fix_permissions) if path else args.pair
         session.remember = args.remember
-        session.gui = args.gui
+        session.for_query = getattr(args, "for_query", False)
+        # QR authentication can still require SMS confirmation in a non-TTY agent.
+        session.gui = args.gui or session.for_query
         session.automatic = args.automatic
         if args.network == "webvpn" and args.gateway is None:
             session.gateway_login = True
@@ -604,7 +615,8 @@ def _new_login(args):
                 if not store.save(args.role, data, previous=args.saved[0], profile=args.profile, owner=args.owner):
                     state.changed()
             else:
-                store.save(args.role, data, profile=args.profile, owner=args.owner, provider=binding)
+                store.save(args.role, data, profile=args.profile, owner=args.owner, provider=binding,
+                           activate=not session.for_query)
         except BaseException:
             credentials.remove(binding)
             raise
@@ -625,6 +637,9 @@ def login(args):
             raise invalid("该别名已绑定其他身份，请为新身份使用不同别名。")
         _select_login_network(args, account)
         args.saved = store.read(profile=args.profile, network=args.network)
+        if getattr(args, "for_query", False) and args.saved:
+            # A logout may have occurred while waiting for the lock or on the alternate network.
+            state.check_signed_out(args.saved[2], args.service)
         reused = bool(not fresh and args.saved and _resume(args, args.saved))
         if not reused:
             provider = store.provider(args.profile) if not fresh and not args.qr and not args.gui and args.saved else None

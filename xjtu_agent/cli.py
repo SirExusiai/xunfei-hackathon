@@ -12,7 +12,7 @@ import sys
 from . import __version__, store, action_cli, actions, dashboard, discovery
 from .command_schema import LOCAL
 from .core import CampusError, clock, invalid, parse_date, unavailable
-from .session_state import DIRECT_ONLY, service_for
+from .session_state import DIRECT_ONLY, auth_guidance, service_for
 from .upstream.library.floors import CAMPUS_FLOORS
 
 
@@ -32,10 +32,11 @@ class Parser(argparse.ArgumentParser):
 
 def build_parser():
     root = Parser(prog="xjtu", description="XJTU Agent CLI · 西安交通大学校园服务",
-                  epilog="--json 和 --mock 可放在任一级命令前后。")
+                  epilog="--json、--mock 和 --auto-login 可放在任一级命令前后。")
     root.add_argument("--version", action="version", version=f"XJTU Agent CLI {__version__}", help="显示版本")
     root.add_argument("--json", action="store_true", help="输出一个 UTF-8 JSON 对象")
     root.add_argument("--mock", action="store_true", help="使用离线示例数据")
+    root.add_argument("--auto-login", action="store_true", help="仅个人只读查询，缺登录时在本机验证一次，成功后补查")
 
     root.add_argument("--profile", metavar="别名", help="只使用指定的本地账号")
     root.add_argument("--network", choices=["direct", "webvpn"], help="本次命令只使用指定网络的会话")
@@ -135,7 +136,7 @@ def build_parser():
     node.add_argument("--date", metavar="日期", help="YYYY-MM-DD，默认今天")
     node.add_argument("--section", required=True, type=int, metavar="节次", help="开始节次，1–11")
     node.add_argument("--end-section", type=int, metavar="节次", help="结束节次，默认等于开始节次")
-    node.add_argument("--source", choices=["jwxt", "public"], default="jwxt", help="本科教务实时查询或上游公开快照（免登录）")
+    node.add_argument("--source", choices=["jwxt", "public"], default="jwxt", help="默认查本科教务系统。public 读取免登录的按日排课文件，不使用 WebVPN")
     node.add_argument("--export-svg", metavar="新文件", help="将过滤后的教室列表保存为 SVG")
     lms = commands(sub(top, "lms", "查询思源学堂"), "思源学堂命令")
     sub(lms, "clear-cache", "清除当前别名的课程与作业缓存，可用 --network 限定网络", "clear_cache")
@@ -263,6 +264,34 @@ def prepare(args, today):
             raise invalid(f"--{field.replace('_', '-')} 必须为正整数。")
 
 
+def _request(args, operation=None):
+    """已校验参数的单次请求。重查不重复解析日期，也不会重放导出。"""
+    op = operation or args.operation
+    public = op == "calendar" or (op == "classrooms" and args.source == "public")
+    if op == "login" and args.profile is None:
+        args.profile = (store.account() or {}).get("profile")
+    saved = None
+    if op != "login" and not public:
+        args.profile, saved = store.selected_session(args.profile, args.network)
+        if not saved and store.wait_for_login(args.profile or "default"):
+            args.profile, saved = store.selected_session(args.profile or "default", args.network)
+    if op != "login" and not public and not saved:
+        service = service_for(op, args)
+        if service in DIRECT_ONLY and args.network == "webvpn":
+            raise unavailable("此站点仅支持直连，请使用 --network direct。")
+        option = f" --profile={args.profile}" if args.profile else ""
+        if service in DIRECT_ONLY:
+            args.selected_network = "direct"
+        network = getattr(args, "selected_network", None) or args.network
+        if network:
+            option += f" --network {network}"
+        if service == "library":
+            raise CampusError("AUTH_REQUIRED", f"请运行 xjtu auth login{option} --service library。校外需登录 WebVPN。", 3)
+        raise CampusError("AUTH_REQUIRED", f"需要登录对应站点。可用 xjtu auth login --service {service}{option}。", 3)
+    from .live import run
+    return run("grades" if op == "grade_summary" else op, args, saved)
+
+
 def dispatch(args, mock, today):
     if mock:
         from .mock import MockCampus
@@ -370,29 +399,8 @@ def dispatch(args, mock, today):
         store.logout(args.profile, args.network, args.service)
         return dict(session="absent", role=None, verified=False, network=args.network)
     else:
-        public = op == "calendar" or (op == "classrooms" and args.source == "public")
-        if op == "login" and args.profile is None:
-            args.profile = (store.account() or {}).get("profile")
-        saved = None
-        if op != "login" and not public:
-            args.profile, saved = store.selected_session(args.profile, args.network)
-            if not saved and store.wait_for_login(args.profile or "default"):
-                args.profile, saved = store.selected_session(args.profile or "default", args.network)
-        if op != "login" and not public and not saved:
-            service = service_for(op, args)
-            if service in DIRECT_ONLY and args.network == "webvpn":
-                raise unavailable("此站点仅支持直连，请使用 --network direct。")
-            option = f" --profile={args.profile}" if args.profile else ""
-            if service in DIRECT_ONLY:
-                args.selected_network = "direct"
-            network = getattr(args, "selected_network", None) or args.network
-            if network:
-                option += f" --network {network}"
-            if service == "library":
-                raise CampusError("AUTH_REQUIRED", f"请运行 xjtu auth login{option} --service library。校外需登录 WebVPN。", 3)
-            raise CampusError("AUTH_REQUIRED", f"请本人在个人终端运行 xjtu auth login --service {service}{option}。", 3)
-        from .live import run
-        result = run("grades" if op == "grade_summary" else op, args, saved)
+        flow = getattr(args, "login_flow", None)
+        result = flow.query(args, _request) if flow else _request(args, op)
         if op == "check":
             result["profile"] = args.profile
             result["networks"] = networks
@@ -547,28 +555,17 @@ def card_login_error(args, error):
                        f"请本人在交互终端运行 {command}，按提示完成统一身份认证。", error.exit_code)
 
 
-def auth_status_args(args, code):
-    """仅对业务认证错误建议一次离线检查，不在这里发起登录或调用其他命令。"""
-    if (not args or args.operation in LOCAL or args.operation == "refresh"
-            or code not in {"AUTH_REQUIRED", "AUTH_EXPIRED", "WEBVPN_REQUIRED"}):
-        return None
-    status = ["auth", "status", "--json"]
-    if args.profile:
-        status.append(f"--profile={args.profile}")
-    network = "webvpn" if code == "WEBVPN_REQUIRED" else getattr(args, "selected_network", None) or args.network
-    if network:
-        status.append(f"--network={network}")
-    return status
-
-
 def _scope_options(tokens):
     """任意层级均允许指定账号和网络，但不能用后面的参数覆盖目标。"""
-    scope, remaining = {}, []
+    scope, remaining, flags = {}, [], []
     it = iter(tokens)
     for token in it:
         if token == "--":
             remaining.extend([token, *it])
             break
+        if token == "--auto-login":
+            flags.append(token)
+            continue
         key, equals, value = token.partition("=")
         if key not in ("--network", "--profile"):
             remaining.append(token)
@@ -580,7 +577,7 @@ def _scope_options(tokens):
         if key in scope and scope[key] != value:
             raise invalid(f"{key} 出现了不同的值，请只指定一个目标。")
         scope[key] = value
-    return [f"{key}={value}" for key, value in scope.items()] + remaining
+    return flags + [f"{key}={value}" for key, value in scope.items()] + remaining
 
 
 def main(argv=None):
@@ -606,6 +603,9 @@ def main(argv=None):
                 raise
             data = captured.getvalue().rstrip()
         else:
+            if args.auto_login:
+                from .read_login import ReadLogin
+                args.login_flow = ReadLogin(parser, args)
             if args.operation == "schema":
                 from .command_schema import describe
                 data = describe(parser, args.path)
@@ -620,11 +620,11 @@ def main(argv=None):
             reply["meta"]["action"] = receipt
         if args and args.operation == "fitness_scores" and data is None:
             reply["meta"]["message"] = f"{args.year} 学年体测成绩无记录。"
-        for key in ("cache_age", "selected_term", "term_basis", "unmapped_courses", "failed_courses", "failed_sources", "provider_name"):
+        for key in ("cache_age", "selected_term", "term_basis", "unmapped_courses", "unmapped_course_ids", "failed_courses", "failed_sources", "provider_name"):
             if hasattr(args, key):
                 reply["meta"][key] = getattr(args,key)
         if getattr(args, "unmapped_courses", 0):
-            reply["meta"]["next_step"] = "部分课程学期未知，请用 xjtu lms courses 和 xjtu lms assignments list 不限学期补查。"
+            reply["meta"]["next_step"] = "仅思源学堂部分课程学期未知。可按 unmapped_course_ids 用 xjtu lms assignments list --course-id 课程编号 补查，不加 --term。"
         if args and (args.operation in {"agenda", "today", "todo", "study_space", "courses", "assignments", "poll", "watch"}
                      or (args.operation == "auth_status" and args.all)):
             incomplete = any(reply["meta"].get(k) for k in ("failed_sources", "failed_courses", "unmapped_courses"))
@@ -641,6 +641,8 @@ def main(argv=None):
             reply["meta"].update(start_date=args.start.isoformat(), end_date=args.end.isoformat())
         if args is not None and args.operation == "classrooms":
             reply["meta"]["provider"] = args.source
+            if not mock and args.source == "public" and not data:
+                reply["meta"]["next_step"] = "公开排课文件未找到匹配项。本科生可保留日期、校区和节次，改用 --source jwxt 核实。"
             if hasattr(args, "exported"):
                 reply["meta"]["export"] = args.exported
         if structured:
@@ -657,6 +659,14 @@ def main(argv=None):
             err = card_login_error(args, exc) if args is not None and not mock else exc
         elif isinstance(exc, ImportError):
             err = CampusError("DEPENDENCY_MISSING", "真实模式需要安装依赖：python -m pip install \".[live]\"", 6)
+        elif isinstance(exc, PermissionError):
+            err = CampusError("STATE_ERROR", "当前进程无权访问所需的本地文件。请核对本机运行权限。", 6)
+            err.guidance["reason"] = "PERMISSION_DENIED"
+        elif isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", None) in {
+            sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM
+        }:
+            err = CampusError("STATE_ERROR", "无法打开或写入本机会话库。请核对当前系统账号和目录权限。", 6)
+            err.guidance["reason"] = "SESSION_ACCESS"
         elif isinstance(exc, (OSError, sqlite3.Error)):
             err = CampusError("STATE_ERROR", "无法访问本地会话或交互文件。", 6)
         elif isinstance(exc, EOFError):
@@ -666,16 +676,19 @@ def main(argv=None):
         else:
             err = CampusError("INTERNAL_ERROR", "命令执行失败，已省略可能含有隐私的底层错误详情。", 1)
         code = err.exit_code
-        reply = dict(ok=False, error=dict(code=err.code, message=str(err)))
+        reply = dict(ok=False, error=err.as_dict())
     except KeyboardInterrupt:
         code = 130
         reply = dict(ok=False, error=dict(code="CANCELLED", message="操作已取消。"))
     if code:
         error = reply["error"]
         actions.normalize_error(args, error)
-        if not mock and (status := auth_status_args(args, error["code"])):
-            error["auth_status_args"] = status
-            error["auth_service"] = service_for(args.operation, args)
+        if (not mock and args and args.operation == "classrooms" and args.source == "public"
+                and error["code"] in {"DATA_UNAVAILABLE", "NETWORK_ERROR", "UPSTREAM_ERROR", "UPSTREAM_FORMAT"}):
+            error["alternative_source"] = "jwxt"
+        if (not mock and args and args.operation not in LOCAL | {"refresh"}
+                and "auth_service" not in error):
+            error.update(auth_guidance(args, error["code"]))
         if receipt := actions.receipt(args, mock, error=error["code"]):
             error["action"] = receipt
     if structured:

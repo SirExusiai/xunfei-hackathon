@@ -187,9 +187,14 @@ class LiveExtensions(ExtensionCase):
         self.transport(respond)
         cmd = "classrooms search --source public --campus 兴庆校区 --section 1".split()
         self.assertEqual(self.invoke(cmd)["data"][0]["room"], "101")
-        self.assertEqual(self.invoke(cmd + ["--end-section", "2"])["data"], [])
+        empty = self.invoke(cmd + ["--end-section", "2"])
+        self.assertEqual(empty["data"], [])
+        self.assertIn("--source jwxt", empty["meta"]["next_step"])
         state["status"] = 404
-        self.assertEqual(self.invoke(cmd, 4)["error"]["code"], "DATA_UNAVAILABLE")
+        missing = self.invoke(["--network", "webvpn", *cmd], 4)["error"]
+        self.assertEqual(missing["code"], "DATA_UNAVAILABLE")
+        self.assertEqual(missing["alternative_source"], "jwxt")
+        self.assertNotIn("auth_login_args", missing)
         self.assertEqual(self.invoke(["calendar", "list"])["data"][0]["year"], "2026-2027")
         self.assertFalse(store.directory().exists())
 

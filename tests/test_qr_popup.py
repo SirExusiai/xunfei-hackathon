@@ -57,6 +57,12 @@ class QRPopupTests(ExtensionCase):
             mfa.verify_phone_code.assert_called_once_with("000000")
 
     def test_agent_without_tty_scans_gateway_once_and_saves_verified_library(self):
+        self._replay_gateway(auto=False)
+
+    def test_read_login_without_tty_scans_then_returns_booking_and_reuses(self):
+        self._replay_gateway(auto=True)
+
+    def _replay_gateway(self, auto):
         cas = "https://login.xjtu.edu.cn/cas/login"
         target = auth.vpn_url(auth.LIBRARY_LOGIN_URL)
         statuses = iter(["2", "3"])
@@ -84,12 +90,23 @@ class QRPopupTests(ExtensionCase):
         with patch.object(requests.adapters.HTTPAdapter, "send", side_effect=respond), \
                 patch.object(auth, "TemporaryDirectory", side_effect=AssertionError("桌面模式不应写二维码文件")), \
                 redirect_stdout(io.StringIO()) as out:
-            rc = main("auth login --profile A --service library --qr --json".split())
-            again = self.invoke("auth login --profile A --service library --qr".split())
+            if auto:
+                cmd = "library booking --auto-login --profile A --network webvpn".split()
+                with patch("xjtu_agent.live.LiveCampus.booking", return_value={"seat": "A01"}) as booking:
+                    rc = main([*cmd, "--json"])
+                    again = self.invoke(cmd)
+                    self.assertEqual(booking.call_count, 2, out.getvalue())
+            else:
+                rc = main("auth login --profile A --service library --qr --json".split())
+                again = self.invoke("auth login --profile A --service library --qr".split())
         self.assertEqual(rc, 0, out.getvalue())
-        self.assertTrue(json.loads(out.getvalue())["data"]["verified"])
-        self.assertFalse(json.loads(out.getvalue())["data"]["reused"])
-        self.assertTrue(again["data"]["reused"])
+        if auto:
+            self.assertEqual(json.loads(out.getvalue())["data"], {"seat": "A01"})
+            self.assertEqual(again["data"], {"seat": "A01"})
+        else:
+            self.assertTrue(json.loads(out.getvalue())["data"]["verified"])
+            self.assertFalse(json.loads(out.getvalue())["data"]["reused"])
+            self.assertTrue(again["data"]["reused"])
         self.assertEqual(store.read(profile="A")[2]["sites"], ["gateway", "library"])
         self.open.assert_called_once()
         self.window.show.assert_called_once_with(b"fixture-image")

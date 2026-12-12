@@ -40,6 +40,7 @@ def render():
         f"对应 XJTU Agent CLI `{root['cli_version']}`。已知命令直接执行，无需先运行 schema。",
         "以下用法省略了全局选项。方括号为可选参数，尖括号为占位符，竖线分隔可选值，省略号表示可重复。",
         "条件必填、互斥选项和办理前的确认步骤见[命令参考](commands.md)与 [SKILL.md](../SKILL.md)。",
+        "组合查询先检查失败项。课表、考勤或图书馆直连失败时，按[补查步骤](commands.md#按失败项补查)尝试 WebVPN，缺登录时主动询问是否方便扫码。",
         "",
         "全局选项 `" + " ".join(map(parameter, root["global_options"])) + "`。另可按用户要求运行 `xjtu --version` 或 `xjtu --help`。",
     ]

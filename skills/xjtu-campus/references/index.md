@@ -3,15 +3,16 @@
 对应 XJTU Agent CLI `0.5.0`。已知命令直接执行，无需先运行 schema。
 以下用法省略了全局选项。方括号为可选参数，尖括号为占位符，竖线分隔可选值，省略号表示可重复。
 条件必填、互斥选项和办理前的确认步骤见[命令参考](commands.md)与 [SKILL.md](../SKILL.md)。
+组合查询先检查失败项。课表、考勤或图书馆直连失败时，按[补查步骤](commands.md#按失败项补查)尝试 WebVPN，缺登录时主动询问是否方便扫码。
 
-全局选项 `[--json] [--mock] [--profile <值>] [--network <direct|webvpn>]`。另可按用户要求运行 `xjtu --version` 或 `xjtu --help`。
+全局选项 `[--json] [--mock] [--auto-login] [--profile <值>] [--network <direct|webvpn>]`。另可按用户要求运行 `xjtu --version` 或 `xjtu --help`。
 
 ## 顶层命令
 
 - `xjtu schema [<path>…]`　离线查看命令树或单条命令的参数、限制和交互要求
 - `xjtu status`　查看 CLI 模式、版本和本地会话
 - `xjtu doctor [--browser]`　离线检查依赖、显示环境及本地登录状态
-- `xjtu agenda [--term <值>] [--refresh] [--next <整数>] [--export-ics <值>] [--include <lectures|fairs>…]`　统一日程与冲突
+- `xjtu agenda [--term <值>] [--refresh] [--next <整数>] [--next-week] [--export-ics <值>] [--include <lectures|fairs>…]`　统一日程与冲突
 - `xjtu today [--term <值>] [--refresh]`　今日安排与近期截止
 - `xjtu todo [--term <值>] [--refresh]`　作业待办与过期项目
 - `xjtu study-space --campus <值> [--building <值>] --section <整数> [--end-section <整数>] [--date <YYYY-MM-DD>]`　连续节次空教室与图书馆当前余座

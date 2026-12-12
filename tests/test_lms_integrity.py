@@ -52,6 +52,7 @@ class LmsIntegrity(ExtensionCase):
             result = self.invoke(query + ["--term", "2026-2027-1"])
             self.assertFalse(result["meta"]["complete"])
             self.assertEqual(result["meta"]["unmapped_courses"], 1)
+            self.assertEqual(result["meta"]["unmapped_course_ids"], [2])
             self.assertIn("lms assignments list", result["meta"]["next_step"])
         self.assertEqual(self.paths, [])
         err = self.invoke(cmd + ["--term", "2026-2027-1", "--course-id", "2"], 2)["error"]

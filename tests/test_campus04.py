@@ -84,6 +84,31 @@ class Commands(ExtensionCase):
     def test_aggregation_preserves_errors(self):
         result = self.invoke(["agenda"])
         self.assertEqual({e["source"] for e in result["data"]["errors"]}, {"schedule", "exams", "lms"})
+        for err in result["data"]["errors"]:
+            service = {"schedule": "attendance", "exams": "academic", "lms": "lms"}[err["source"]]
+            self.assertEqual(err["auth_service"], service)
+            self.assertEqual(err["auth_login_args"][:4], ["auth", "login", "--service", service])
+            self.assertEqual(result["data"]["coverage"][err["source"]]["status"], "error")
+
+    def test_next_week_includes_sunday_and_reports_exams_outside_window(self):
+        exams = [dict(course="下周日考试", date="2026-12-20", start="14:00", end="16:00"),
+                 dict(course="月底考试", date="2026-12-30", start="14:00", end="16:00"),
+                 dict(course="待定", date=None, start=None, end=None)]
+        with (patch.dict(os.environ, XJTU_MOCK_DATE="2026-12-13"),
+              patch("xjtu_agent.mock.MockCampus.exams", return_value=exams)):
+            rolling = self.demo("agenda --next 7")
+            week = self.demo("agenda --next-week")
+            self.assertEqual(self.demo("agenda"), rolling)
+            self.invoke("--mock agenda --next-week --next 7".split(), 2)
+            self.invoke("--mock agenda --next 7 --next-week".split(), 2)
+            self.invoke("--mock agenda --next 0".split(), 2)
+        self.assertEqual((rolling["start_date"], rolling["end_date"]), ("2026-12-13", "2026-12-19"))
+        self.assertEqual(rolling["coverage"]["exams"]["outside_range"], 2)
+        self.assertEqual((week["start_date"], week["end_date"]), ("2026-12-14", "2026-12-20"))
+        self.assertEqual(week["coverage"]["exams"], dict(status="ok", in_range=1, outside_range=1, uncertain=1))
+        self.assertEqual([r["course"] for r in week["events"] if r["source"] == "exams"], ["下周日考试"])
+        self.assertEqual(week["coverage"]["schedule"]["in_range"], 5)
+        self.assertTrue(week["coverage"]["lms"]["in_range"])
 
     def test_demo_preview(self):
         self.demo("evaluations preview demo-1 --percent 80 --comment ok")

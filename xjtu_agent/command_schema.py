@@ -128,7 +128,7 @@ def describe(root, tokens):
         node = _children(node).get(name)
         if node is None:
             raise invalid("未识别的命令路径，请用 xjtu schema 查看命令树。")
-    globals_ = [_parameter(a) for a in root._actions if a.dest in {"json", "mock", "profile", "network"}]
+    globals_ = [_parameter(a) for a in root._actions if a.dest in {"json", "mock", "profile", "network", "auto_login"}]
     data = dict(schema_version=1, cli_version=__version__, global_options=globals_,
                 global_position="any_level", **_tree(node, path))
     if not _children(node):

@@ -271,7 +271,7 @@ def wait_for_login(profile):
     return False
 
 
-def save(role, data, previous=None, profile="default", *, owner=None, provider=None):
+def save(role, data, previous=None, profile="default", *, owner=None, provider=None, activate=True):
     # Keep the first version across renewals without altering legacy payloads on read.
     if previous and "generation" not in data:
         data = dict(data, generation=previous)
@@ -293,12 +293,17 @@ def save(role, data, previous=None, profile="default", *, owner=None, provider=N
             if lease and _process_alive(*lease):
                 return False
         if previous is None:
-            conn.execute("UPDATE profiles SET active=0 WHERE active=1")
+            # Login during a read must not replace the user's default account or network.
+            activate = activate or not conn.execute("SELECT 1 FROM profiles WHERE active=1").fetchone()
+            if activate:
+                conn.execute("UPDATE profiles SET active=0 WHERE active=1")
             if not conn.execute(
-                """INSERT INTO profiles VALUES (?,?,1,?)
-                    ON CONFLICT(name) DO UPDATE SET active=1, network=excluded.network
+                """INSERT INTO profiles VALUES (?,?,?,?)
+                    ON CONFLICT(name) DO UPDATE SET
+                      active=CASE WHEN excluded.active THEN 1 ELSE profiles.active END,
+                      network=CASE WHEN excluded.active THEN excluded.network ELSE profiles.network END
                     WHERE profiles.role=excluded.role""",
-                (profile, role, network),
+                (profile, role, int(activate), network),
             ).rowcount:
                 raise invalid("该别名已绑定其他身份，请为新身份使用不同别名。")
             conn.execute("INSERT OR REPLACE INTO sessions VALUES (?,?,?,?)", (profile, network, version, blob))

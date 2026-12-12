@@ -27,7 +27,7 @@ class CommandSchema(ExtensionCase):
             root = self.schema("")
             self.assertEqual(root["global_position"], "any_level")
             self.assertEqual({p["name"] for p in root["global_options"]},
-                             {"--mock", "--json", "--profile", "--network"})
+                             {"--mock", "--json", "--profile", "--network", "--auto-login"})
             self.assertEqual(self.invoke(["--mock", "schema", "lms archive"])["data"], self.schema("lms archive"))
             self.assertTrue(self.schema("lms")["commands"])
             self.assertIsInstance(self.invoke(["--help"])["data"], str)

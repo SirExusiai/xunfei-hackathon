@@ -183,10 +183,12 @@ class LiveActions(ExtensionCase):
         error = self.invoke(["library", "booking"], 4)["error"]
         self.assertEqual(error["code"], "NETWORK_ERROR")
         self.assertIn("--network webvpn", error["message"])
+        self.assertEqual(error["retry_network"], "webvpn")
         transport.assert_called_once()
         transport.reset_mock()
         error = self.invoke("library cancel --seat A01 --confirm".split(), 4)["error"]
         self.assertEqual(error["code"], "ACTION_UNVERIFIED")
+        self.assertNotIn("retry_network", error)
         transport.assert_called_once()
 
     def test_booking_keeps_current_card_separate_from_history(self):

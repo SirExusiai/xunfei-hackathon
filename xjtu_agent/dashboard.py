@@ -5,7 +5,7 @@ from datetime import timedelta, datetime, timezone
 from types import SimpleNamespace
 
 from . import __version__, discovery, store
-from .session_state import HOSTS
+from .session_state import HOSTS, auth_guidance
 from .core import clock, CampusError, invalid, parse_date, CST
 from .upstream.library.floors import CAMPUS_FLOORS
 
@@ -25,7 +25,10 @@ def register(sub, top, card, library, attendance):
         node.add_argument("--term", default="current", help="作业学期，默认 current")
         node.add_argument("--refresh", action="store_true", help="刷新作业缓存")
         if op == "agenda":
-            node.add_argument("--next", type=int, default=7, help="含今天的查询天数，默认 7 天")
+            period = node.add_mutually_exclusive_group()
+            # Python 3.11 的 argparse 可能把显式传入的整数 7 当成未提供的默认值，跳过互斥检查。
+            period.add_argument("--next", type=int, help="从今天算起的天数，默认 7 天")
+            period.add_argument("--next-week", action="store_true", help="下个自然周，周一至周日")
             node.add_argument("--export-ics", help="保存到新的 ICS 文件")
             node.add_argument(
                 "--include", choices=["lectures", "fairs"], action="append", help="加入公开活动，可重复"
@@ -179,9 +182,12 @@ def attendance_summary(args, today, call):
 
 def agenda(args, today, mock, call, attempt, errors):
     n = getattr(args, "next", 1)
+    if n is None:
+        n = 7
     if not 1 <= n <= 366:
         raise invalid("请指定 1–366 天。")
-    end = today + timedelta(days=n - 1)
+    start = today + timedelta(days=7 - today.weekday()) if getattr(args, "next_week", False) else today
+    end = start + timedelta(days=n - 1)
     now = clock().isoformat() if not mock else today.isoformat() + "T12:00:00+08:00"
     tasks = attempt(
         "lms",
@@ -217,25 +223,39 @@ def agenda(args, today, mock, call, attempt, errors):
         "schedule": attempt(
             "schedule",
             lambda: call(
-                "schedule", period="range", source="attendance", changes_file=None, first=today, last=end
+                "schedule", period="range", source="attendance", changes_file=None, first=start, last=end
             ),
         ),
         "exams": attempt("exams", lambda: call("exams", term=None)),
     }
     for feed in dict.fromkeys(getattr(args, "include", None) or []):
-        sources[feed] = attempt(feed, lambda: discovery.query(feed, today, count=n, mock=mock))
+        sources[feed] = attempt(feed, lambda: discovery.query(feed, start, count=n, mock=mock))
     sources["lms"] = [
         dict(t, date=t["due_at"][:10], start=t["due_at"][11:16])
         for t in buckets["pending"] + buckets["overdue"]
     ]
+    # 区分站点查询失败、时段内无记录，以及只有部分作业能确定学期。
+    coverage = {}
+    failed = {row["source"]: row["code"] for row in errors}
     for source, rows in sources.items():
+        status = "ok"
+        if source in failed:
+            status = "partial" if failed[source] == "PARTIAL" else "error"
+        elif source == "lms" and getattr(args, "unmapped_courses", 0):
+            status = "partial"
+        stats = coverage[source] = dict(status=status, in_range=0, outside_range=0, uncertain=0)
+        if source == "lms":
+            stats["uncertain"] = len(buckets["undated"]) + len(buckets["unknown"])
         for r in rows:
             item = dict(r, source=source, title=r.get("title") or r.get("course"))
-            if r.get("date") and not today.isoformat() <= r["date"] <= end.isoformat():
+            if r.get("date") and not start.isoformat() <= r["date"] <= end.isoformat():
+                stats["outside_range"] += 1
                 continue
             if not r.get("date") or not r.get("start"):
                 unknown.append(item)
-            elif today.isoformat() <= r["date"] <= end.isoformat():
+                stats["uncertain"] += 1
+            else:
+                stats["in_range"] += 1
                 events.append(item)
     events.sort(key=lambda e: (e["date"], e["start"]))
     for i, event in enumerate(events):
@@ -251,8 +271,9 @@ def agenda(args, today, mock, call, attempt, errors):
             ):
                 previous["conflict"] = event["conflict"] = True
     result = dict(
-        start_date=today.isoformat(),
+        start_date=start.isoformat(),
         end_date=end.isoformat(),
+        coverage=coverage,
         term=args.term,
         events=events,
         uncertain=unknown + buckets["undated"] + buckets["unknown"],
@@ -312,9 +333,15 @@ def run(args, mock, today, dispatch):
         args.profile = (store.account() or {}).get("profile")
 
     def call(operation, **kwargs):
-        sub = SimpleNamespace(operation=operation, profile=args.profile, network=args.network, **kwargs)
-        result = dispatch(sub, mock, today)
-        for key in ("cache_age", "selected_term", "term_basis", "unmapped_courses", "failed_courses"):
+        sub = SimpleNamespace(operation=operation, profile=args.profile, network=args.network,
+                              login_flow=getattr(args, "login_flow", None), **kwargs)
+        try:
+            result = dispatch(sub, mock, today)
+        except CampusError as exc:
+            if not mock:
+                exc.guidance.update(auth_guidance(sub, exc.code))
+            raise
+        for key in ("cache_age", "selected_term", "term_basis", "unmapped_courses", "unmapped_course_ids", "failed_courses"):
             if hasattr(sub, key):
                 setattr(args, key, getattr(sub, key))
         if getattr(sub, "failed_courses", None):
@@ -327,7 +354,7 @@ def run(args, mock, today, dispatch):
         except CampusError as exc:
             if exc.exit_code in (2, 130):
                 raise
-            errors.append(dict(source=source, code=exc.code, message=str(exc)))
+            errors.append(dict(source=source, **exc.as_dict()))
             return []
 
     if op == "doctor":

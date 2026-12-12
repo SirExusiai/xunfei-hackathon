@@ -2,9 +2,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+import unittest
 from unittest.mock import patch
 
 from test_extensions import ExtensionCase
+from test_live import LIVE
 from xjtu_agent import __version__, cli, store
 from xjtu_agent.core import CampusError
 
@@ -84,6 +86,12 @@ class AgentQueries(ExtensionCase):
                     self.assertIn(f"--service {site}", error["message"])
                     self.assertIn("--profile=示例", error["message"])
                     self.assertIn("--profile=示例", error["auth_status_args"])
+                    login = error["auth_login_args"]
+                    self.assertEqual(login[:4], ["auth", "login", "--service", site])
+                    self.assertIn("--profile=示例", login)
+                    self.assertIn("--gui" if site in {"fitness", "card", "venue"} else "--qr", login)
+                    if site == "qms":
+                        self.assertIn("--network=direct", login)
         self.assertFalse(store.directory().exists())
 
     def test_only_auth_failures_suggest_a_scoped_offline_status(self):
@@ -104,3 +112,126 @@ class AgentQueries(ExtensionCase):
                     self.assertEqual(err["auth_status_args"], ["auth", "status", "--json", f"--network={network}"])
                 else:
                     self.assertNotIn("auth_status_args", err)
+
+
+@unittest.skipUnless(LIVE, "需要真实适配器依赖")
+class WebVPNRecovery(ExtensionCase):
+    def setUp(self):
+        super().setUp()
+        from xjtu_agent import auth
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError))
+        with auth.Session("undergrad", dict(sites=["attendance", "academic", "lms"], ua="test")) as session:
+            store.save("undergrad", session.snapshot(), profile="A")
+
+    def test_automatic_site_routing_keeps_other_sources_and_honors_explicit_network(self):
+        from xjtu_agent import live
+        routes = []
+        def record(campus, args):
+            routes.append((args.operation, campus.session.network))
+            if args.operation == "assignments":
+                args.unmapped_courses, args.unmapped_course_ids = 1, [42]
+            return []
+
+        store.save("undergrad", dict(sites=["academic", "lms", "qms"], network="direct", ua="test"), profile="A")
+        store.save("undergrad", dict(sites=["gateway", "attendance", "academic", "lms", "qms"],
+                                     network="webvpn", ua="test"), profile="A")
+        for name in ("schedule", "exams", "assignments", "evaluations"):
+            self.enterContext(patch.object(live.LiveCampus, name, autospec=True, side_effect=record))
+        result = self.invoke(["agenda", "--next-week"])
+        self.assertCountEqual(routes, [("exams", "direct"), ("assignments", "direct"), ("schedule", "webvpn")])
+        self.assertFalse(result["meta"]["complete"])
+        self.assertEqual(result["meta"]["unmapped_course_ids"], [42])
+        self.assertEqual({k: v["status"] for k, v in result["data"]["coverage"].items()},
+                         {"schedule": "ok", "exams": "ok", "lms": "partial"})
+        self.invoke(["evaluations", "list"])
+        self.invoke("--network webvpn evaluations list".split())
+        self.assertEqual(routes[-2:], [("evaluations", "direct"), ("evaluations", "webvpn")])
+        self.assertEqual(store.account()["network"], "webvpn")
+
+    def test_live_room_search_reuses_only_the_same_accounts_saved_vpn(self):
+        import requests
+        from xjtu_agent import live
+        cmd = "--profile A classrooms search --campus 兴庆校区 --section 3 --end-section 4 --date 2026-12-16".split()
+        def rooms(campus, args):
+            self.assertEqual((args.campus, args.section, args.end_section, args.date.isoformat()),
+                             ("兴庆校区", 3, 4, "2026-12-16"))
+            if campus.session.network == "direct":
+                raise requests.ConnectTimeout()
+            return [dict(room="101")]
+        vpn = dict(network="webvpn", sites=["gateway", "academic"], ua="test")
+        with patch.object(live.LiveCampus, "classrooms", autospec=True, side_effect=rooms) as query:
+            store.save("undergrad", vpn, profile="B")
+            err = self.invoke(cmd, 4)["error"]
+            self.assertEqual((err["auth_service"], err["retry_network"]), ("academic", "webvpn"))
+            query.assert_called_once()
+            store.save("undergrad", vpn, profile="A")
+            store.use("A", "direct")
+            query.reset_mock()
+            self.assertEqual(self.invoke(cmd)["data"], [{"room": "101"}])
+            self.assertEqual([c.args[0].session.network for c in query.call_args_list], ["direct", "webvpn"])
+            self.assertEqual(store.account()["network"], "direct")
+            self.assertIsNone(self.invoke(["--network", "direct", *cmd], 4)["error"]["retry_network"])
+            self.assertEqual(query.call_count, 3)
+
+    def test_schedule_timeout_then_scoped_vpn_login_and_same_week(self):
+        import requests
+        from xjtu_agent import auth, live
+
+        def fake_login(args):
+            self.assertEqual((args.profile, args.service, args.network, args.qr), ("A", "attendance", "webvpn", True))
+            with auth.Session("undergrad", dict(sites=["attendance", "gateway"], network="webvpn", ua="test")) as session:
+                store.save("undergrad", session.snapshot(), profile=args.profile, owner=args.owner)
+
+        cmd = ["schedule", "week", "--next"]
+        with (patch.object(live.LiveCampus, "schedule", autospec=True,
+                           side_effect=[requests.ConnectTimeout(), [{"course": "数学"}]]) as schedule,
+              patch.object(auth, "_new_login", side_effect=fake_login) as login):
+            err = self.invoke(cmd, 4)["error"]
+            self.assertEqual((err["code"], err["network"], err["retry_network"], err["auth_service"]),
+                             ("NETWORK_ERROR", "direct", "webvpn", "attendance"))
+            self.assertNotIn("auth_status_args", err)
+            self.assertEqual(err["profile"], "A")
+            scope = ["--profile=A", "--network=webvpn"]
+            missing = self.invoke([*scope, *cmd], 3)["error"]
+            self.assertEqual(missing["code"], "AUTH_REQUIRED")
+            self.assertEqual(self.invoke(missing["auth_status_args"])["data"]["session"], "absent")
+            login.assert_not_called()
+            self.invoke([*scope, "auth", "login", "--service", "attendance", "--qr"])
+            result = self.invoke([*scope, *cmd])
+            self.assertEqual(result["data"], [{"course": "数学"}])
+            self.assertEqual([c.args[0].session.network for c in schedule.call_args_list], ["direct", "webvpn"])
+            self.assertEqual(schedule.call_args_list[0].args[1].start.isoformat(), result["meta"]["start_date"])
+            login.assert_called_once()
+
+    def test_partial_schedule_exposes_recovery_without_replaying_other_queries(self):
+        import requests
+        from xjtu_agent import live
+        exam = dict(course="英语", date=cli.clock().date().isoformat(), start="14:00", end="16:00")
+        with (patch.object(live.LiveCampus, "schedule", side_effect=requests.Timeout()) as schedule,
+              patch.object(live.LiveCampus, "assignments", return_value=[]) as tasks,
+              patch.object(live.LiveCampus, "exams", return_value=[exam]) as exams):
+            for cmd in (["today"], ["agenda", "--next", "7"]):
+                result = self.invoke(cmd)
+                self.assertFalse(result["meta"]["complete"])
+                self.assertEqual(result["data"]["events"][0]["course"], "英语")
+                err, = result["data"]["errors"]
+                self.assertEqual((err["source"], err["auth_service"], err["retry_network"]),
+                                 ("schedule", "attendance", "webvpn"))
+            self.assertEqual([fn.call_count for fn in (tasks, schedule, exams)], [2, 2, 2])
+
+    def test_no_network_switch_for_pinned_vpn_tls_or_other_sites(self):
+        import requests
+        from xjtu_agent import auth, live
+        with patch.object(live.LiveCampus, "schedule", side_effect=requests.Timeout()) as schedule:
+            cmd = ["schedule", "today"]
+            self.assertIsNone(self.invoke(["--network", "direct", *cmd], 4)["error"]["retry_network"])
+            self.assertNotIn("retry_network", self.invoke([*cmd, "--source", "jwxt"], 4)["error"])
+            for failure in (requests.exceptions.SSLError(), requests.exceptions.ProxyError()):
+                schedule.side_effect = failure
+                self.assertIsNone(self.invoke(cmd, 4)["error"]["retry_network"])
+            with auth.Session("undergrad", dict(sites=["attendance"], network="webvpn", ua="test")) as session:
+                store.save("undergrad", session.snapshot(), profile="A")
+            schedule.side_effect = requests.Timeout()
+            err = self.invoke(cmd, 4)["error"]
+            self.assertEqual(err["network"], "webvpn")
+            self.assertIsNone(err["retry_network"])

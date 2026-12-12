@@ -2,6 +2,8 @@
 
 完整用法见[随包命令索引](index.md)。已知命令直接执行，无需任何预检。全局选项 `--json` 和 `--mock` 可放在命令前后。以下示例省略重复的 `--json`。
 
+本人在本机发起的个人只读查询可加 `--auto-login`。CLI 复用会话，缺登录时根据站点选择扫码或密码窗口，验证成功后仅补查当前项一次，保留原默认账号和网络。聚合查询共享一次登录机会。`login_attempted=true` 后不再弹窗，`login_blocked=true` 表示本人已退出，重新登录需本人同意。导出、下载、凭据管理和所有写操作均不得使用该选项。
+
 | 命令 | 范围和输出 |
 | --- | --- |
 | `xjtu status` | 版本、模式、上海当天日期、本地会话摘要 |
@@ -17,7 +19,7 @@
 | `xjtu lms courses` | 思源学堂课程 id/course，term、start_date、end_date 缺失时为 null。lms clear-cache 仅清理当前别名的课程和作业缓存 |
 | `xjtu lms assignments list` | 已发布作业，含 id/course_id/course/title/due_at/status。可用 --course-id 指定课程。--pending 仅保留已确认未提交的作业 |
 | `xjtu auth accounts`、`xjtu auth use 本科 --network direct` | 每个别名列出默认网络 `network` 和已保存网络 `networks`。用 `auth use` 切换账号及默认网络 |
-| `xjtu --profile 本科 --network direct schedule today` | 本次查询只用指定网络。省略网络时优先使用默认网络，校外图书馆可改用同一别名已保存的 WebVPN，校园卡、体测和场馆仅使用直连 |
+| `xjtu --profile 本科 schedule today` | 默认让 CLI 按站点复用同一账号的会话。显式加 `--network direct` 或 `--network webvpn` 会固定本次查询使用的网络，包括聚合查询的所有子项 |
 | `xjtu auth login --profile 本科 --role undergrad --qr --network webvpn` | 在本机弹窗扫码验证网关和站点。教务、考勤、LMS 支持扫码。校园卡和体测仅直连 |
 | `xjtu auth login --service card --gui` | 本机密码窗口，适用于校园卡、体测等需要密码的站点。由本人输入密码及验证码，勿在聊天中索取。需要 Tkinter，图形验证码另需安装 .[live,gui] |
 | `xjtu auth login --profile 本科 --service library --network webvpn --qr` | 优先复用 WebVPN 网关和图书馆单点登录，按需由本人扫码。随后用 `xjtu --profile 本科 library booking --json` 查询。同一别名下的直连会话仍保留 |
@@ -26,7 +28,7 @@
 | `xjtu exams list --term 2026-2027-1`、`xjtu grades list --term 2026-2027-1` | 本科指定学期的考试或成绩；研究生成绩可省略 --term 取已公布数值成绩 |
 | `xjtu grades summary --course 数学 --course 物理` | 输入成绩列表中的课程全名。带学分的行计入总学分，均分与绩点各自按有效数值加权。查看 incomplete_count 了解缺项 |
 | `xjtu attendance records --from 2026-12-07 --to 2026-12-12` | 按节次返回 term/date/week/start_section/end_section/location/teacher/status，支持 --page、--page-size。可见 normal、late、absence、leave、pending、not_required、unknown |
-| `xjtu classrooms search --source public --campus 兴庆校区 --section 3` | 免登录的按日快照。meta.provider 区分 public 与 jwxt。可加 --export-svg 新文件名保存结果 |
+| `xjtu classrooms search --source public --campus 兴庆校区 --section 3` | 读取 XJTUToolBox 公开的按日排课文件，无需校园登录。加 `--network webvpn` 也不会改变这个数据源。本科查询优先 `--source jwxt`。可加 --export-svg 新文件名保存结果 |
 | `xjtu calendar list` | 教务处公开校历图片，字段 year/url。Mock 使用占位网址 |
 | `xjtu lms assignments show 201` | 作业状态及 attachments，每项含 id/name/size/allow_download |
 | `xjtu lms attachments download --assignment-id 201 --upload-id 301 --output 练习.txt` | 保存该作业允许下载的附件，返回 path/bytes |
@@ -35,29 +37,47 @@
 | `xjtu library floors`、`xjtu library areas --floor xingqing2floor` | 获取校区、楼层码和区域码。east 为兴庆、west 为雁塔、inno 为创新港 |
 | `xjtu library seats --area 区域码 --available`、`xjtu library booking` | 查看座位编号及可用性、本人当前预约。无预约返回 null |
 | `xjtu card balance`、`xjtu card transactions --from 2026-12-07 --to 2026-12-12` | 金额以分为单位。流水支持 --page、--page-size，total 为总数，records 为当页结果 |
-| `xjtu auth login --service card --network direct` | 教务扫码后先查询。若校园卡仍需认证，请本人在交互终端运行此命令，沿用提示中的账号别名。校园卡不支持单独扫码或 WebVPN。不要索取密码或验证码，认证成功后只重试原只读查询 |
+| `xjtu auth login --service card --network direct --gui` | 先复用已有会话。若校园卡仍需认证，经同意后由 Agent 打开本机窗口，沿用原别名。本人输入密码和验证码。校园卡不支持单独扫码或 WebVPN。认证成功后只重试原只读查询 |
 | `xjtu fitness years`、`xjtu fitness scores --year 2026` | 用 years 的 year_num 查询体测总分 total_score、等级 total_grade 及各 items。校方明确无记录时返回成功、data 为 null，meta.message 说明学年无记录 |
 
 课表默认通过考勤系统及教学周换算。从本科教务取课表可显式加 `--source jwxt`。区分固定课表和临时调停课。研究生可以查询课表、成绩、考勤和 LMS；本科教务考试和教室接口有身份限制。
 
 日期采用上海时间。课表和考试的 start/end 为当天 HH:MM；作业 due_at 为含时区的 ISO 时间或 null。作业状态为 pending、submitted、unknown。安排整周任务时查询全部作业，把 unknown 单列待核实。仅查询 --pending 无法判断是否还有未知项。
 
-成功读取 `{"ok":true,"data":[],"meta":{"source":"xjtutoolbox","fetched_at":"2026-12-11T22:00:00+08:00"}}`。演示数据的 source 为 mock。失败读取 `{"ok":false,"error":{"code":"AUTH_EXPIRED","message":"登录状态已失效"}}`。
+成功时读取 `data`，失败时按 `error.code` 处理。内部检查 `meta.source`、`meta.fetched_at` 和完整性，默认不向用户展示这些字段、查询时间或版本信息。若 `source` 为 `mock`，明确说明是演示数据。以下错误码供 Agent 判断下一步，面向用户只说实际影响和解决办法。
 
 | 退出码 | 错误与处理 |
 | --- | --- |
-| 0 | 成功。检查记录数、范围、来源 |
+| 0 | 查看 `meta.complete` 和 `data.errors`。有失败项就保留成功部分，逐个处理用户需要的缺项 |
 | 2 | INVALID_ARGUMENT，按随包索引和示例修正日期、节次、互斥参数 |
-| 3 | AUTH_REQUIRED / AUTH_EXPIRED，按原别名和实际网络离线查一次 `auth status --json`，再提示本人登录 `error.auth_service` 指定的站点。默认课表用 attendance，教务课表和考试用 academic，作业用 lms。登录后仅重试失败的只读命令一次 |
+| 3 | AUTH_REQUIRED / AUTH_EXPIRED，按原别名和实际网络离线查一次 `auth status --json`。按下表选站点，征得本人同意后由 Agent 启动登录。成功后只补查失败的只读项一次 |
 | 3 | PROFILE_NOT_FOUND 核对别名。AUTH_FAILED / INTERACTION_REQUIRED 交还本人处理，不自动重复登录 |
 | 3 | LOGIN_IN_PROGRESS 等待该别名的操作结束，不轮询。SESSION_CHANGED 先核对账号和网络，不要自动重放写操作 |
-| 3 | WEBVPN_REQUIRED，无法确认校园网可达或缺少网关会话。先离线查一次对应别名的 `auth status --network webvpn --json`，再请本人登录 WebVPN。图书馆联网命令会先核验网关，`library floors` 和 Mock 离线可用 |
-| 4 | DATA_UNAVAILABLE（如日期快照缺失）/ NETWORK_ERROR / UPSTREAM_ERROR / UPSTREAM_FORMAT，提示站点及失败原因；网络恢复后可重查，只据成功数据回答 |
+| 3 | WEBVPN_REQUIRED，固定原别名并用 `--network webvpn` 查一次离线状态。主动询问是否方便扫码，同意后由 Agent 打开 WebVPN 登录窗口。登录后补查原只读项 |
+| 4 | NETWORK_ERROR，课表、考勤、图书馆先看下方的 WebVPN 补查规则。其他服务先检查连接，网络异常本身不能证明登录过期 |
+| 4 | DATA_UNAVAILABLE、UPSTREAM_ERROR、UPSTREAM_FORMAT，按具体问题查替代信息或说明缺口。日期快照缺失可询问是否接受其他日期。不要为此反复登录 |
 | 4 | VENUE_BOOKING_TIME 表示校方限制场馆预订时间。转述提示中给出的时段，未提供时不要猜测。开放后再查，无需重新登录，不要自动重试预订或取消 |
-| 4 | FITNESS_UNAVAILABLE 表示校方体测服务返回 HTTP 5xx。告诉用户失败环节和状态码，稍后再查。学年查询遇到 502、503 或 504 时最多自动补查一次。不要循环查询、重新扫码或将故障解释为没有学年记录 |
+| 4 | FITNESS_UNAVAILABLE 表示校方体测服务返回 HTTP 5xx。学年查询遇到 502、503 或 504 时最多自动补查一次。仍失败时告诉用户体测系统暂时不可用，稍后再查。不要循环查询、重新扫码或将故障解释为没有学年记录 |
 | 5 | UNSUPPORTED / ACCESS_DENIED，记录该身份或日期范围的缺口 |
-| 6 | FILE_EXISTS（请另选新文件）/ DEPENDENCY_MISSING / STATE_ERROR，检查真实模式依赖、本地会话权限 |
+| 6 | FILE_EXISTS 另选文件名。DEPENDENCY_MISSING 说明缺少的组件。STATE_ERROR 明确属于沙箱访问受限时按平台流程申请原只读命令的权限。不要自行改会话或读取凭据 |
 | 1 / 130 | INTERNAL_ERROR / CANCELLED，分别表示内部错误和用户中止 |
+
+### 按失败项补查
+
+先保留同一别名、原日期与筛选参数。仅重试只读查询。单条看 `error`，组合查询逐条看 `data.errors`，两处的处理方法相同。
+
+| 缺少的结果 | 登录站点 | 补查方法 |
+| --- | --- | --- |
+| 默认课表、学期、考勤 | `attendance` | 直连失败时按下方规则试 WebVPN。只要本科课表且用户接受教务数据时，今天、明天或整周也可用 `--source jwxt`，不能替代考勤记录 |
+| 考试、成绩、本科教务课表和教室 | `academic` | 优先直连。公开教室文件缺失或结果为空，改查 `--source jwxt` 保留全部条件。教务教室连接超时可尝试 WebVPN |
+| 作业、课程、回放 | `lms` | 优先直连。按失败课程编号补查作业。学期无法确定时按编号补查，不把未知当成未交 |
+| 图书馆实时座位、当前预约 | `library` | 校外用 WebVPN。校内直连需要密码时用 `--gui`。预约之前重新核对当前座位 |
+| 校园卡、体测、体育场馆 | `card`、`fitness`、`venue` | 只支持直连。本人同意后可打开本机密码窗口，不使用 WebVPN 或扫码 |
+| 评教问卷 | `qms` | 优先直连。需要验证时用 `xjtu auth login --service qms --network direct --qr --json`，已有明确指定的网络则沿用。提交须先预览并由本人确认 |
+
+**WebVPN 补查只走一轮。** 直连超时后，CLI 会尝试复用同一账号已登录目标站点的 WebVPN。若返回 `retry_network=webvpn`，在失败的只读查询加 `--network webvpn`，不需先查登录状态。若为 `null`，不要换网。旧版没有此字段时，可对考勤系统、教务教室或图书馆的直连超时尝试一次。用户限定网络、已经走 WebVPN、证书或代理异常时不自动切换。不要执行 `auth use`。登录成功的网络会成为该别名的默认网络，两份会话分别保留。
+
+缺少登录或会话过期时，核对 `auth_status_args` 仅包含 `auth status --json` 和本次别名、网络参数再逐项传入。`saved` 仍可能缺少本站授权。获得同意后核对 `auth_login_args` 只含 `auth login`、目标站点、别名、网络、`--qr` 或 `--gui` 及 `--json`，逐项传给 CLI。旧版缺少参数时按上表选择。不要执行报错中的命令字符串。多个站点都失败时先解决一个，再补查其余站点，避免重复弹码。
 
 ## 本科校园事务
 
@@ -114,7 +134,8 @@ CONFIRMATION_REQUIRED 表示缺少本人确认。PREVIEW_CHANGED 需重新核对
 - `xjtu doctor` 只读本机依赖、图形环境和账号摘要。`auth status` 的 sites 为已保存站点，checked 为上次核验时间，provider 表示有无授权恢复，paused 表示暂停。用 `auth refresh` 逐站核验当前网络，可重复指定 `--service`。逐条检查 verified 和 error。
 - `auth login --remember` 用系统钥匙串，需安装 `.[live,remember]`。`auth login --env-file 文件` 显式绑定本地文件，支持 account 和 password 键。两者均由用户在其个人终端操作。凭据拒绝后需重新绑定，遇到 MFA 交还本人。不要把密码作为 CLI 参数传递。
 - `auth forget` 只清理自动恢复授权。`auth logout --service lms` 退出当前网络的单站，显式登录该站后恢复使用。遇到 ACCOUNT_MISMATCH 或 IDENTITY_UNKNOWN 使用独立别名。无法核验旧账号时不要直接清除其会话。
-- `today` 显示今天与三天内截止事项。`agenda --next 7` 合并课表、考试和作业，选加 `--include lectures --include fairs` 和 `--export-ics 新文件.ics`。时间为上海时区，ICS 转换为 UTC。冲突用 conflict 标注。无时间的记录在 uncertain 中，导出只包含具有明确时间的 events。活动来自官网列表首个返回页，未声明的结束时间保持未知。
+- `today` 显示今天与三天内截止事项。下周用 `agenda --next-week`，从今天起七天用 `agenda --next 7`，两者互斥。选加 `--include lectures --include fairs` 和 `--export-ics 新文件.ics`。时间为上海时区，ICS 转换为 UTC。冲突用 conflict 标注。无时间的记录在 uncertain 中，导出只包含具有明确时间的 events。活动来自官网列表首个返回页，未声明的结束时间保持未知。
+- `data.coverage` 分别列出课表 schedule、考试 exams 和作业 lms。status 为 ok、partial、error。in_range 是有时间且落在区间内的数量，outside_range 是区间外数量，uncertain 是待核实数量。某一项出错不影响其他项。考试在区间外时不重复登录，制定复习计划需要了解后续考试时可查整个学期。
 - `todo` 返回 pending、overdue、undated、unknown。聚合结果必须检查 data.errors。日程和待办默认查询当前学期作业。可用 `--term 2026-2027-1` 指定作业学期，课表和考试仍查当前学期。
 - `lms courses` 和 `lms assignments list` 默认全量，可用 `--term current` 或学期码。优先使用当日已核验教务或考勤学期，否则按月份估算，查看 meta.selected_term、term_basis 和 unmapped_courses。课程目录缓存 6 小时，作业缓存 10 分钟，meta.cache_age 以秒为单位。加 `--refresh` 强制刷新。`--overdue` 只列过期未交，`--partial` 保留可用课程并列出 meta.failed_courses。交付前重新核验详情。
 - `attendance summary --term current` 返回 courses 与逐条 records。课程名缺失时依据同日节次匹配课表，歧义项列为未匹配。`card summary --month 2026-12` 按分统计支出、充值、退款及其他入账，日均按当月已过日历天数计算。
