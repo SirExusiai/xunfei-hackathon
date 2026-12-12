@@ -12,7 +12,9 @@ xjtu auth login --qr
 xjtu schedule today
 ```
 
-按终端提示用移动交通大学扫码。要用密码登录，运行 `xjtu auth login`。校外可加 `--network webvpn`。登录状态保存在本机，可用 `xjtu auth logout` 清除。如果终端找不到 `xjtu`，可用 `python -m xjtu_agent` 替代。
+用移动交通大学扫描本机弹窗里的二维码，在手机上确认。关闭窗口可取消登录。没有可用桌面或 Tkinter 时，在交互终端按提示打开临时图片。密码登录用 `xjtu auth login`，校外可加 `--network webvpn`。
+
+登录状态保存在本机，后续直接查询即可。再次登录会先核验已有会话，有效时无需扫码。同一别名正在登录时，其他进程会提示等待。如果找不到 `xjtu`，可用 `python -m xjtu_agent` 替代。
 
 登录二维码、验证码、会话数据库和账号数据请保留在本机。含个人数据的下载、导出或截图可存到仓库内已忽略的 `local-exports/`，使用前请先创建该目录。
 
@@ -34,12 +36,14 @@ xjtu schedule today
 
 每级命令均可加 `--help` 查看参数。加 `--json` 可获得机器可读结果。课程编号来自 `xjtu lms courses`。找图书馆座位时，依次用 `library floors`、`library areas --floor 楼层码`、`library seats --area 区域码 --available`。多账号、体测、回放下载及其他用法见[中文命令参考](skills/xjtu-campus/references/commands.md)。
 
-图书馆需要校园网。校外或遇到 `WEBVPN_REQUIRED` 时，用单独的别名扫码登录 WebVPN，再查预约。
+图书馆需要校园网。校外或遇到 `WEBVPN_REQUIRED` 时，用同一账号扫码登录 WebVPN，再查预约。直连和 WebVPN 的会话分别保存。
 
 ```console
-xjtu auth login --profile 图书馆 --service library --qr
-xjtu --profile 图书馆 library booking --json
+xjtu auth login --service library --network webvpn --qr
+xjtu library booking --json
 ```
+
+用 `xjtu auth accounts` 查看账号别名和已保存的网络。用 `xjtu --network direct schedule today` 单次指定直连。用 `xjtu auth logout --network webvpn` 只退出 WebVPN，省略网络会清除当前别名的全部本地会话。
 
 ## 让 Agent 帮你安排复习
 
