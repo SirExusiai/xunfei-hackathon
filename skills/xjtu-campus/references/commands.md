@@ -35,7 +35,7 @@
 | `xjtu lms replays list --course-id 102`、`xjtu lms replays tracks --lesson-id 401` | 从课程发现回放活动，再查看各条轨道的 id、媒体类型、大小和可下载状态 |
 | `xjtu lms replays download --lesson-id 401 --track-id 501 --output 演示.y4m` | 按选定轨道下载。示例编号用于 Mock。真实文件扩展名依据 tracks 的 media_type 选择 |
 | `xjtu library floors`、`xjtu library areas --floor xingqing2floor` | 获取校区、楼层码和区域码。east 为兴庆、west 为雁塔、inno 为创新港 |
-| `xjtu library seats --area 区域码 --available`、`xjtu library booking` | 查看座位编号及可用性、本人当前预约。无预约返回 null |
+| `xjtu library seats --area 区域码 --available`、`xjtu library booking` | 查看标为空闲的座位、本人当前预约。空闲不保证开放或可预约。未查到当前预约返回 null |
 | `xjtu card balance`、`xjtu card transactions --from 2026-12-07 --to 2026-12-12` | 金额以分为单位。流水支持 --page、--page-size，total 为总数，records 为当页结果 |
 | `xjtu auth login --service card --network direct --gui` | 先复用已有会话。若校园卡仍需认证，经同意后由 Agent 打开本机窗口，沿用原别名。本人输入密码和验证码。校园卡不支持单独扫码或 WebVPN。认证成功后只重试原只读查询 |
 | `xjtu fitness years`、`xjtu fitness scores --year 2026` | 用 years 的 year_num 查询体测总分 total_score、等级 total_grade 及各 items。校方明确无记录时返回成功、data 为 null，meta.message 说明学年无记录 |
@@ -129,7 +129,13 @@
 
 CONFIRMATION_REQUIRED 表示缺少本人确认。PREVIEW_CHANGED 需重新核对。Webhook 投递失败返回 DELIVERY_FAILED。
 
-## 0.4 跨站查询和账号管理
+### 图书馆预约与换座
+
+- 只有本人当前预约的区域和座位号都匹配，才报告成功。一次确认最多办理一次，不能用新预览绕过限制。用户明确提出新的办理请求后，重新核对和确认。
+- 失败时先看 `error.message`。按校方明确提示说明，例如不在预约时段、区域关闭、无需预约、冷却期、座位被占、已有预约或系统维护。不要从时间、余座数或个人记录为空推断原因。
+- `error.reason` 区分具体提示与超时、记录不匹配等情况。`error.booking_check` 为 `empty` 表示复查时没查到本人预约，`unchanged` 表示仍是原座位，`different` 表示记录与目标不同，`unavailable` 表示复查未完成。没有明确原因就如实说明。只允许用同一账号和网络查 `library booking`，不要重复提交、换座或取消。
+
+## 跨站查询和账号管理
 
 - `xjtu doctor` 只读本机依赖、图形环境和账号摘要。`auth status` 的 sites 为已保存站点，checked 为上次核验时间，provider 表示有无授权恢复，paused 表示暂停。用 `auth refresh` 逐站核验当前网络，可重复指定 `--service`。逐条检查 verified 和 error。
 - `auth login --remember` 用系统钥匙串，需安装 `.[live,remember]`。`auth login --env-file 文件` 显式绑定本地文件，支持 account 和 password 键。两者均由用户在其个人终端操作。凭据拒绝后需重新绑定，遇到 MFA 交还本人。不要把密码作为 CLI 参数传递。

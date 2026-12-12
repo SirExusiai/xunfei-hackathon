@@ -90,6 +90,8 @@ xjtu agenda --next-week --include lectures --include fairs --export-ics week.ics
 
 图书馆需要校园网。校外或遇到 `WEBVPN_REQUIRED` 时，用同一账号扫码登录 WebVPN，再查预约。直连和 WebVPN 的会话分别保存。
 
+空位不保证当前开放预约。预约后 CLI 会核对区域和座位号，并说明能识别的校方提示。若结果未确认，只查 `library booking`，不要重复提交。
+
 ```console
 xjtu auth login --service library --network webvpn --qr
 xjtu library booking --json

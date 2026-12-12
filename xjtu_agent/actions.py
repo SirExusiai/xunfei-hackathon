@@ -14,7 +14,7 @@ CHECK = {
     "homework_submit": "lms assignments show",
 }
 IMPACT = {
-    "reserve": "预约目标座位。允许换座时将替换已有预约。",
+    "reserve": "尝试预约目标座位。空位标记不保证当前开放预约。允许换座时将替换已有预约。",
     "cancel_seat": "释放当前座位，取消后可能暂时无法再次预约。",
     "set_campus": "修改本人图书馆校区，影响后续区域和座位查询。",
     "evaluate": "提交整份答卷，学校可能不允许再次修改。",
@@ -108,6 +108,10 @@ def receipt(args, mock, data=None, error=None):
             result.update(status="requires_user_action", next_step="请本人完成认证或校方验证，再核对记录。")
         else:
             result.update(status="failed", next_step="按错误提示核对，勿自动重试。")
+        if op == "reserve" and error in {"ACTION_UNVERIFIED", "PREVIEW_CHANGED"}:
+            result["next_step"] = "只可核对当前预约。即使复查为空，也不得自动重新预览、再次提交或换座。"
+        elif op == "reserve" and error == "ACCESS_DENIED":
+            result["next_step"] = "向用户说明提示和复查结果。不要自动再次预约或换座。"
     elif is_preview(args):
         result.update(status="preview", preview_id=args.issued_preview, expires_in_seconds=store.PREVIEW_TTL,
                       impact=IMPACT[op], profile=args.profile or "demo", network=network,

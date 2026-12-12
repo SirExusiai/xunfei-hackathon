@@ -54,7 +54,7 @@ def register(sub, commands, top, schedule, library, card, lms, tasks):
     node.add_argument("campus", choices=["east", "west", "inno"], help="兴庆 east、雁塔 west、创新港 inno")
     consent(node)
     visit(sub(library, "manage", "进入本人预约页，在馆时按学校显示的按钮签到、暂离或返回", "library_manage"))
-    node = sub(library, "reserve", "预约当前可用的座位", "reserve")
+    node = sub(library, "reserve", "申请预约座位并核对当前预约记录", "reserve")
     node.add_argument("--area", required=True, metavar="区域码", help="使用 library areas 返回的码")
     node.add_argument("--seat", required=True, metavar="座位号")
     node.add_argument("--swap", action="store_true", help="允许将已有预约换成目标座位")
