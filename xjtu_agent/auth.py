@@ -118,7 +118,7 @@ class Session(requests.Session):
             exchange = f"https://{attendance_host}/sa/auth/cas/exchange"
             if not is_cas and request.url not in {exchange, getVPNUrl(exchange), CardLaunch.TOKEN_URL, FitnessLaunch.USER_INFO_URL}:
                 raise CampusError("UPSTREAM_ERROR", "认证表单目标异常，已停止登录。", 4)
-        kwargs["timeout"] = kwargs.get("timeout") or (8, 20)
+        kwargs["timeout"] = kwargs.get("timeout") or (8, 20 if self.authenticating else getattr(self, "read_timeout", 20))
         return super().send(request, **kwargs)
 
     def rebuild_auth(self, prepared_request, response):

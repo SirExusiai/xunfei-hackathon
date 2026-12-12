@@ -10,7 +10,7 @@ import requests
 
 from . import auth, learning, store, session_state as state
 from .campus_services import CampusServices, public_query
-from .exports import save_file
+from .transfers import download_file
 from .service_actions import ServiceActions
 from .action_cli import WRITES_AND_HANDOFFS
 from .upstream.qms import QMSError
@@ -96,6 +96,7 @@ def submission_status(lms, detail):
 class LiveCampus(CampusServices, ServiceActions):
     def __init__(self, session):
         self.session = session
+        self.transfer = None
         self.graduate = session.role == "graduate"
 
     def schedule(self, args):
@@ -201,10 +202,8 @@ class LiveCampus(CampusServices, ServiceActions):
     def archive_download(self, upload, path):
         if not upload["allow_download"]:
             raise CampusError("ACCESS_DENIED", "附件未获准下载。", 5)
-        with self.session.get(f"{LMSUtil.BASE_URL}/api/uploads/{int(upload['id'])}/blob", stream=True) as response:
-            response.raise_for_status()
-            return save_file(path, response.iter_content(65536), expected_size=upload["size"],
-                             max_bytes=upload.get("max_bytes"))
+        url = f"{LMSUtil.BASE_URL}/api/uploads/{int(upload['id'])}/blob"
+        return download_file(self.session, url, path, upload["size"], upload.get("max_bytes"), self.transfer)
 
     def archive(self, args):
         from .archive import make_archive
@@ -251,10 +250,8 @@ class LiveCampus(CampusServices, ServiceActions):
                 parsed = urlsplit(url)
                 if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None:
                     raise CampusError("UPSTREAM_FORMAT", "回放站点未提供有效的 HTTPS 下载地址。", 4)
-                with self.session.get(url, stream=True) as response:
-                    response.raise_for_status()
-                    return save_file(args.output, response.iter_content(65536), expected_size=track["size"],
-                                     max_bytes=getattr(args, "max_bytes", None))
+                return download_file(self.session, url, args.output, track["size"],
+                                     getattr(args, "max_bytes", None), self.transfer)
         raise CampusError("ACCESS_DENIED", "该回放没有允许下载的指定轨道。", 5)
 
 
@@ -341,7 +338,17 @@ def fetch(operation, args, saved):
                 finally:
                     if getattr(args, "write_started", False):
                         store.clear_learning(profile, session.network)
-            return getattr(LiveCampus(session), operation)(args)
+            campus = LiveCampus(session)
+            campus.transfer = getattr(args, "transfer", None)
+            if campus.transfer is None:
+                return getattr(campus, operation)(args)
+            # The catalog and activity reads precede any file GET. Apply the same
+            # idle timeout to them without changing other queries or login requests.
+            session.read_timeout = campus.transfer.read_timeout
+            try:
+                return getattr(campus, operation)(args)
+            finally:
+                del session.read_timeout
         except ServerError as exc:
             if str(exc.code) == "401":
                 raise expired() from None
@@ -488,9 +495,13 @@ def run(operation, args, saved=None):
         raise CampusError("UPSTREAM_ERROR", "体育场馆系统返回了无法识别的提示页，请在校方场馆页面查看通知。", 4) from None
     except QMSError:
         raise CampusError("UPSTREAM_ERROR", "学校评教系统未接受操作，请核对问卷要求和登录状态。", 4) from None
-    except requests.RequestException:
+    except requests.RequestException as exc:
         if direct or getattr(args, "waiting_for_record", False):
             raise CampusError("ACTION_UNVERIFIED", "连接中断，请先核对学校记录，再决定是否重试。", 4) from None
+        if getattr(args, "transfer", None) and isinstance(exc, requests.Timeout):
+            error = CampusError("NETWORK_ERROR", "获取课程或资源信息超时，下载已停止。", 4)
+            error.guidance["reason"] = "METADATA_TIMEOUT"
+            raise error from None
         raise CampusError("NETWORK_ERROR", "校园站点连接失败，请检查校园网或校方 VPN。", 4) from None
     except ServerError as exc:
         if str(exc.code) == "401":

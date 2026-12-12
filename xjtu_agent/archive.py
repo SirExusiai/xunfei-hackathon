@@ -38,14 +38,19 @@ def _resources(api, item, args, entry):
 
 def _plan(api, args):
     args.refresh = True  # Recheck course visibility before reusing files.
+    progress = getattr(args, "transfer", None)
+    if progress:
+        progress.start_scan()
     courses = api.courses(args)
     if not args.all:
         courses = [c for c in courses if c["id"] == args.course_id]
         if not courses:
             raise invalid("该课程不在当前账号的课程目录中。")
     manifest, downloads = [], []
-    known = unknown = skipped = 0
+    known = unknown = skipped = checked = 0
     for course in courses:
+        if progress:
+            progress.update("scanning")
         activities = []
         manifest.append(dict(course, activities=activities))
         for item in api.archive_activities(course["id"]):
@@ -75,6 +80,9 @@ def _plan(api, args):
                     downloads.append((row, resource, aid, item["type"], member, item.get("updated_at")))
                     continue
                 skipped += 1
+            checked += 1
+            if progress:
+                progress.update("scanning", activities_checked=checked)
     return dict(
         courses=len(courses),
         files=len(downloads),
@@ -138,6 +146,10 @@ def make_archive(api, args):
     if args.dry_run:
         return plan
 
+    progress = getattr(args, "transfer", None)
+    if progress:
+        progress.update("checking", files_total=plan["files"],
+                        bytes_total=None if plan["unknown_sizes"] else plan["known_bytes"])
     parts = _parts(api, args, dest) if args.resume else None
     completed = []
     reused = 0
@@ -145,6 +157,8 @@ def make_archive(api, args):
         temp = Path(directory)
         with ZipFile(temp / "archive.zip", "w", ZIP_STORED, allowZip64=True) as archive:
             for row, resource, aid, kind, member, updated_at in downloads:
+                if progress:
+                    progress.update("checking")
                 key = _revision_key(kind, member, row, updated_at) if parts else None
                 part = _completed(parts, key, row["size"]) if key else None
                 if part:
@@ -161,15 +175,23 @@ def make_archive(api, args):
                     if row["size"] is not None and part.stat().st_size != row["size"]:
                         raise CampusError("UPSTREAM_FORMAT", "资源大小已变化，请重新预检。", 4)
                     if key:
+                        if progress:
+                            progress.update("checking")
                         saved = parts / (key + "." + _digest(part))
                         os.replace(part, saved)
                         part = saved
+                if progress:
+                    progress.update("packing")
                 archive.write(part, member)
                 row.update(status="saved", path=member, bytes=part.stat().st_size)
+                if progress:
+                    progress.complete_file(row["bytes"])
                 if key:
                     completed.append(part)
                 else:
                     part.unlink()
+            if progress:
+                progress.update("finalizing")
             archive.writestr("manifest.json", json.dumps(plan.pop("manifest"), ensure_ascii=False, indent=2))
         size = (temp / "archive.zip").stat().st_size
         publish_new(temp / "archive.zip", dest)

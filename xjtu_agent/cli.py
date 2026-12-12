@@ -161,6 +161,7 @@ def build_parser():
     download.add_argument("--assignment-id", required=True, type=int, metavar="作业ID", help="作业编号")
     download.add_argument("--upload-id", required=True, type=int, metavar="附件ID", help="该作业列出的可下载附件编号")
     download.add_argument("--output", required=True, metavar="新文件", help="本地新文件路径")
+    action_cli.download_options(download)
     replays = commands(sub(lms, "replays", "查看课程回放目录"), "回放命令")
     sub(replays, "list", "列出已发布的回放活动", "replays").add_argument(
         "--course-id", type=int, required=True, metavar="课程ID", help="思源学堂课程编号")
@@ -170,6 +171,7 @@ def build_parser():
         if action == "download":
             node.add_argument("--track-id", required=True, type=int, metavar="轨道ID", help="使用 tracks 列出的轨道编号")
             node.add_argument("--output", required=True, metavar="新文件", help="本地新文件路径")
+            action_cli.download_options(node)
     calendar = commands(sub(top, "calendar", "读取教务处公开校历"), "校历命令")
     sub(calendar, "list", "列出已发布的学年校历图片", "calendar")
     library_group = sub(top, "library", "图书馆座位服务，校外请先运行 xjtu auth login --service library --qr")
@@ -298,6 +300,10 @@ def dispatch(args, mock, today):
 
     op = args.operation
     prepare(args, today)
+    if op == "download_progress":
+        from .transfers import status
+        args.provider_name = "local"
+        return {"state": "unknown"} if mock else status(args.output)
     if op in action_cli.WRITES_AND_HANDOFFS | {"preview"}:
         args.action_mock = mock
         args.action_network = args.network or ("direct" if mock else None)
@@ -398,6 +404,12 @@ def dispatch(args, mock, today):
     elif op == "logout":
         store.logout(args.profile, args.network, args.service)
         return dict(session="absent", role=None, verified=False, network=args.network)
+    elif op in {"archive", "attachment", "recording"}:
+        from .transfers import monitor
+        with monitor(args) as args.transfer:
+            result = _request(args, op)
+            if op != "archive":
+                args.transfer.complete_file(result["bytes"])
     else:
         flow = getattr(args, "login_flow", None)
         result = flow.query(args, _request) if flow else _request(args, op)
@@ -712,6 +724,9 @@ def main(argv=None):
         if args and args.operation == "schema":
             from .command_schema import format_description
             print(format_description(data))
+        elif args and args.operation == "download_progress":
+            from .transfers import describe
+            print(describe(data))
         else:
             if mock and reply["meta"].get("action"):
                 print("【演示数据，未办理真实业务】")

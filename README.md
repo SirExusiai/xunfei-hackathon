@@ -74,7 +74,8 @@ xjtu agenda --next-week --include lectures --include fairs --export-ics week.ics
 | 看未交作业 | `xjtu lms assignments list --pending` |
 | 预览作业文件 | `xjtu lms assignments submit 作业编号 --file 报告.pdf --preview --json` |
 | 到学校页面手动交作业 | `xjtu lms assignments submit 作业编号 --open` |
-| 保存一门课的课件、作业附件和可下载回放 | `xjtu lms archive --course-id 课程编号 --output local-exports/课程.zip` |
+| 下载一门课的课件 | `xjtu lms archive --course-id 课程编号 --materials-only --resume --output 课程.zip` |
+| 查看下载进度 | `xjtu lms progress --output 课程.zip` |
 | 找空闲教室 | `xjtu classrooms search --campus 兴庆校区 --section 3` |
 | 预览图书馆预约 | `xjtu library reserve --area 区域码 --seat 座位号 --preview` |
 | 去订体育场馆 | `xjtu venues list`，再运行 `xjtu venues book --venue-id 场馆编号 --open` |
