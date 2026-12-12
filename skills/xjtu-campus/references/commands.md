@@ -76,13 +76,13 @@
 | `xjtu venues orders`、`xjtu venues cancel 订单编号 --confirm` | 查订单及学校记录的状态，按编号取消 |
 | `xjtu venues pay 订单编号 --open --wait 180` | 打开本人预订中订单的官方支付页；本人核对金额并付款。--wait 复核同一订单的新状态。付款凭证以支付渠道为准 |
 | `xjtu evaluations list` | 列出本人待评和已评的本科 QMS 问卷。可用 `auth login --service qms` 单独验证 |
-| `xjtu evaluations preview 问卷编号 --percent 85 --comment "本人评语"` | 按本人选定的比例和文字生成该份问卷的拟答内容。经本人确认，用相同参数调用 `evaluations submit` 并加 --confirm |
+| `xjtu evaluations preview 问卷编号 --percent 85 --comment "本人评语"` | 逐题核对 review 中的题干、选项、分值及评语。单选与矩阵按实际分值范围插值后取最近项。多选、缺分、同分或等距时请本人到学校页面选择。经本人确认，用相同参数调用 `evaluations submit` 并加 --confirm |
 | `xjtu card recharge --open --amount 20.00 --wait 180` | 进入校方充值说明，在移动交通大学完成支付。查找本人新出现、金额吻合的充值或圈存流水。在未核对时只返回 requires_user_action |
 | `xjtu lms assignments submit 201 --open` | 在已发布作业的学校页面办理；在自己的浏览器中使用同一账号。提交后用 `lms assignments show 201` 核对状态 |
 | `xjtu lms assignments submit 201 --file 实验报告.pdf --confirm` | 使用真实校园会话在浏览器中上传本人选定的文件并提交，支持重复传 --file。仅适用于明确未交作业。先安装 `python -m pip install ".[live,browser]"`，再运行 `python -m playwright install chromium` |
 | `xjtu lms archive --course-id 102 --output 课程.zip` | 归档指定课程。改用 --all 可一次归档本人全部课程。ZIP 包含 manifest.json、已发布资料、作业所附可下载文件及可下载回放；清单标记受限文件和仅有元数据的活动。目标须为新文件 |
 
-若用户从任课教师或校方通知确认了个人课次的变更，可用 `schedule today/tomorrow/week/term --changes-file 调课.json`。文件使用 UTF-8。下面的示例将同一节课从周一移到周二；每种 action 也可单独使用。结果的 meta.user_adjustments 标明使用了本人提供的调整。
+若用户从任课教师或校方通知确认了个人课次的变更，可用 `schedule today/tomorrow/week/term --changes-file 调课.json`。文件使用 UTF-8。下面的示例将同一节课从周一移到周二；每种 action 也可单独使用。结果的 meta.user_adjustments 标明使用了本人提供的调整，meta.conflicts 列出变更后重叠的课次、日期和节次。
 
 ```json
 [

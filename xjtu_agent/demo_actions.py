@@ -85,6 +85,8 @@ def run(api, args):
             return None
         state("preview",None,update=verify_preview,profile=args.profile)
         return dict(**base, percent=args.percent, comment=args.comment,
+                    review=[dict(question="教学评分", score=args.percent),
+                            dict(question="课堂建议", score=None, comment=args.comment)],
                     answers=[dict(survey_id="example", answers=[score, comment])],
                     status=state("evaluation", "draft", update=submit, profile=args.profile) if op == "evaluate" else "preview")
     if op == "venues":

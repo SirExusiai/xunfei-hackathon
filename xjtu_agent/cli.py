@@ -239,7 +239,7 @@ def prepare(args, today):
     for field in ("course_id", "assignment_id", "upload_id", "lesson_id", "track_id", "venue_id"):
         value = getattr(args, field, None)
         if value is not None and value < 1:
-            raise invalid(f"{field} 必须为正整数。")
+            raise invalid(f"--{field.replace('_', '-')} 必须为正整数。")
 
 
 def dispatch(args, mock, today):
@@ -380,7 +380,7 @@ def dispatch(args, mock, today):
     return result
 
 
-LABELS = dict(course="课程", date="日期", location="地点", start_section="起始节次", end_section="结束节次",
+LABELS = dict(question="题目", choice="选项", course="课程", date="日期", location="地点", start_section="起始节次", end_section="结束节次",
               start="开始", end="结束", due_at="截止", status="状态", title="标题", id="编号", course_id="课程编号",
               room="教室", campus="校区", building="楼栋", capacity="座位", credits="学分", score="成绩", gpa="绩点",
               time="时间", session="会话", role="身份", verified="在线核验", version="版本", mode="模式",
@@ -411,7 +411,7 @@ LABELS.update(sites="已登录站点",method="登录方式",provider="来源",pa
               message="原因",month="月份",through="统计至",count="笔数",spent_cents="支出",recharged_cents="充值",
               daily_cents="日均支出",refund_cents="退款",other_credit_cents="其他收入",merchant="商户",
               normal="正常",absence="缺勤",late="迟到",leave="请假",pending="待确认",display="图形环境",checked_at="查询时间")
-SECTIONS = dict(events="日程",due_soon="三天内截止",next_event="下一项",uncertain="待核实",pending="待提交",
+SECTIONS = dict(review="逐题拟答",events="日程",due_soon="三天内截止",next_event="下一项",uncertain="待核实",pending="待提交",
                 overdue="已过期",unknown="状态未知",undated="无截止时间",errors="未取得的数据",
                 live_seats="图书馆当前余座",rooms="空闲教室",merchants="商户支出",courses="按课程汇总",
                 auth="登录状态",dependencies="依赖",export="日历文件",checked="最近核验")
@@ -424,6 +424,8 @@ def human(data):
         return data.rstrip()
     if isinstance(data,dict) and any(k in SECTIONS and isinstance(v,(dict,list)) for k,v in data.items()):
         basic = {k:v for k,v in data.items() if k not in SECTIONS and k!="records"}
+        if data.get("review"):
+            basic.pop("answers", None)
         lines = [human(basic)] if basic else []
         for k,v in data.items():
             if k in SECTIONS and v:
@@ -517,6 +519,8 @@ def main(argv=None):
             reply["meta"].update(page=args.page, scope="page")
         if args is not None and args.operation == "schedule":
             if args.changes_file:
+                from .adjustments import conflicts
+                reply["meta"]["conflicts"] = conflicts(data)
                 reply["meta"]["user_adjustments"] = True
             reply["meta"].update(start_date=args.start.isoformat(), end_date=args.end.isoformat())
         if args is not None and args.operation == "classrooms":
@@ -555,6 +559,9 @@ def main(argv=None):
             print(f"当前学期按日期估算为 {args.selected_term}，可用 --term 指定。",file=sys.stderr)
         if getattr(args,"unmapped_courses",0):
             print(f"有 {args.unmapped_courses} 门课程的学期未知，请取消学期筛选核对。",file=sys.stderr)
+        for event in reply["meta"].get("conflicts", []):
+            print(f'课表冲突 {event["date"]} 第{event["start_section"]}–{event["end_section"]}节 '
+                  + "、".join(event["courses"]), file=sys.stderr)
         if hasattr(args,"cache_age"):
             print(f"使用了 {args.cache_age} 秒前的缓存，可加 --refresh 重新查询。",file=sys.stderr)
         if args and args.operation in ("jobs","lectures","fairs"):

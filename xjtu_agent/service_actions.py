@@ -56,9 +56,10 @@ class ServiceActions:
         if not q or q.finished:
             raise invalid("该问卷不在本人的待评列表。")
         detail = judge._get_response_detail(q)
-        answers = judge.build_more_survey_answers(detail, args.percent, args.comment)
+        review = []
+        answers = judge.build_more_survey_answers(detail, args.percent, args.comment, review=review)
         data = dict(id=q.response_id, course=q.course_name, teacher=q.BPJS, percent=args.percent,
-                    comment=args.comment, answers=answers, status="preview")
+                    comment=args.comment, answers=answers, review=review, status="preview")
         from .store import preview_guard
         preview_guard(args.profile, self.session.network, self.session.identity, detail, data,
                       args.operation == "evaluate")
