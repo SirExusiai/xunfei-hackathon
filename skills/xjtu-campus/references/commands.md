@@ -5,9 +5,9 @@
 | 命令 | 范围和输出 |
 | --- | --- |
 | `xjtu status` | 版本、模式、上海当天日期、本地会话摘要 |
-| `xjtu auth status` | `saved` 表示已保存；`--check --service lms` 可在线验证思源学堂。另可选 academic、attendance、library、card、fitness |
-| `xjtu auth login --role undergrad` | 本人交互登录。研究生用 graduate。可选 `--service lms` 或 `--service attendance`，遇到图形校验可加 `--captcha` |
-| `xjtu auth logout` | 清除本地会话 |
+| `xjtu auth status` | `saved` 只表示已保存。用 `xjtu auth status --network webvpn --check --service library` 在线验证 WebVPN 下的图书馆会话 |
+| `xjtu auth login --role undergrad` | 先核验所选网络的已有会话，优先复用单点登录。研究生用独立别名和 graduate。可选 `--service lms` 或 `--service attendance`，遇到图形校验可加 `--captcha`。本人明确要求重新认证时加 `--force`，成功后才替换该网络的会话 |
+| `xjtu auth logout --profile 本科 --network webvpn` | 只清除该别名的 WebVPN 本地会话。省略网络会清除该别名的全部本地会话 |
 | `xjtu schedule today`、`tomorrow` | 当天或次日的当前学期课程 |
 | `xjtu schedule week --next` | 下周一至日。省略 --next 表示本周，亦可用 --date YYYY-MM-DD 指定周。输出含 date/course/location/start_section/end_section/start/end，meta 含查询起止日期 |
 | `xjtu exams list` | 本科教务当前学期，输出 course/date/start/end/location。未公布时间的字段可为 null |
@@ -16,9 +16,10 @@
 | `xjtu classrooms search --campus 兴庆校区 --building 主楼A --date 2026-12-14 --section 3 --end-section 4` | 查询当天整个连续节段空闲的教室，含 campus/building/room/capacity/date/start_section/end_section。省略楼栋可查整个校区 |
 | `xjtu lms courses` | 思源学堂课程 id/course |
 | `xjtu lms assignments list` | 已发布作业，含 id/course_id/course/title/due_at/status。可用 --course-id 指定课程。--pending 仅保留已确认未提交的作业 |
-| `xjtu auth accounts`、`xjtu auth use 别名` | 列出本地配置，切换当前账号。推荐用 `xjtu --profile 别名 …` 为连续查询指定账号 |
-| `xjtu auth login --profile 本科 --role undergrad --qr --network webvpn` | 在个人终端完成网关和站点验证。教务、考勤、LMS 支持扫码。校园卡和体测仅直连 |
-| `xjtu auth login --profile 图书馆 --service library --qr` | 本人扫码登录 WebVPN 网关，图书馆复用单点登录。随后用 `xjtu --profile 图书馆 library booking --json` 查询。使用新别名会切换当前账号，原别名的会话仍保留 |
+| `xjtu auth accounts`、`xjtu auth use 本科 --network direct` | 每个别名列出默认网络 `network` 和已保存网络 `networks`。用 `auth use` 切换账号及默认网络 |
+| `xjtu --profile 本科 --network direct schedule today` | 本次查询只用指定网络。省略网络时优先使用默认网络，校外图书馆可改用同一别名已保存的 WebVPN，校园卡、体测和场馆仅使用直连 |
+| `xjtu auth login --profile 本科 --role undergrad --qr --network webvpn` | 在本机弹窗扫码验证网关和站点。教务、考勤、LMS 支持扫码。校园卡和体测仅直连 |
+| `xjtu auth login --profile 本科 --service library --network webvpn --qr` | 优先复用 WebVPN 网关和图书馆单点登录，按需由本人扫码。随后用 `xjtu --profile 本科 library booking --json` 查询。同一别名下的直连会话仍保留 |
 | `xjtu auth login --service library` | 密码登录时自动检测校园网，校外先登录 WebVPN。已有 WebVPN 配置沿用网关。可显式指定 `--network webvpn`，强制直连 `--network direct` 仍需通过校园网检查 |
 | `xjtu schedule terms`、`xjtu schedule term --term 2026-2027-1` | 从考勤系统发现学期和日期，按所选学期展开课表，省略学期码查当前学期 |
 | `xjtu exams list --term 2026-2027-1`、`xjtu grades list --term 2026-2027-1` | 本科指定学期的考试或成绩；研究生成绩可省略 --term 取已公布数值成绩 |
@@ -46,6 +47,7 @@
 | 0 | 成功。检查记录数、范围、来源 |
 | 2 | INVALID_ARGUMENT，按子命令帮助修正日期、节次、互斥参数 |
 | 3 | PROFILE_NOT_FOUND / AUTH_REQUIRED / AUTH_EXPIRED / AUTH_FAILED / INTERACTION_REQUIRED，转本人终端登录对应站点 |
+| 3 | LOGIN_IN_PROGRESS 等待该别名的操作结束再检查状态。SESSION_CHANGED 先核对账号和网络，不要自动重放写操作 |
 | 3 | WEBVPN_REQUIRED，无法确认校园网可达或缺少网关会话。请本人登录 WebVPN，核对别名后重查。图书馆联网命令会先核验网关，`library floors` 和 Mock 离线可用 |
 | 4 | DATA_UNAVAILABLE（如日期快照缺失）/ NETWORK_ERROR / UPSTREAM_ERROR / UPSTREAM_FORMAT，提示站点及失败原因；网络恢复后可重查，只据成功数据回答 |
 | 5 | UNSUPPORTED / ACCESS_DENIED，记录该身份或日期范围的缺口 |

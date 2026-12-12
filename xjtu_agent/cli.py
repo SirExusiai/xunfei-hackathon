@@ -40,6 +40,7 @@ def build_parser():
     root.add_argument("--mock", action="store_true", help="使用离线示例数据")
 
     root.add_argument("--profile", metavar="别名", help="只使用指定的本地账号，位于一级命令前")
+    root.add_argument("--network", choices=["direct", "webvpn"], help="本次命令只使用指定网络的会话，位于一级命令前")
 
     def pagination(node):
         node.add_argument("--page", type=int, default=1, metavar="页码", help="从第 1 页开始")
@@ -64,23 +65,26 @@ def build_parser():
     top = commands(root, "校园服务")
     sub(top, "status", "查看 CLI 模式、版本和本地会话", "status")
     auth = commands(sub(top, "auth", "管理校园身份认证"), "认证命令")
-    login = sub(auth, "login", "交互登录并保存会话", "login")
+    login = sub(auth, "login", "先核验并复用已有会话，必要时登录", "login")
+    login.add_argument("--force", action="store_true", help="跳过会话复用，登录成功后替换所选网络的会话")
     login.add_argument("--role", choices=["undergrad", "graduate"], help="本科生 undergrad 或研究生 graduate；已有别名沿用原身份，新别名默认本科")
     method = login.add_mutually_exclusive_group()
     method.add_argument("--captcha", action="store_true", help="首次提交即显示图形验证码")
-    login.add_argument("--network", choices=["direct", "webvpn"], help="直连或校园 WebVPN。图书馆登录自动检测校园网，已有 WebVPN 配置继续使用网关")
-    method.add_argument("--qr", action="store_true", help="用移动交通大学扫码。图书馆通过 WebVPN 网关扫码登录")
+    method.add_argument("--qr", action="store_true", help="弹窗显示二维码，用移动交通大学扫码。无图形界面时在交互终端提示图片路径。图书馆通过 WebVPN 网关登录")
     status = sub(auth, "status", "查看本地会话，可选联网核验", "auth_status")
     status.add_argument("--check", action="store_true", help="向所选站点核验当前会话")
     for node in (login, status):
         node.add_argument("--service", choices=["academic", "attendance", "lms", "library", "card", "fitness", "qms", "venue"], default="academic",
                           help="验证站点：教务、考勤、思源学堂、图书馆、校园卡、体测、本科评教或场馆")
-    logout = sub(auth, "logout", "清除指定或当前账号的本地会话", "logout")
+    logout = sub(auth, "logout", "清除指定或当前账号的本地会话，默认清除该别名的两种网络", "logout")
     for node in (login, status, logout):
         node.add_argument("--profile", default=argparse.SUPPRESS, metavar="别名", help="本地账号别名；首次登录默认为 default")
     sub(auth, "accounts", "列出账号别名、身份及当前选择", "accounts")
     select = sub(auth, "use", "切换后续命令使用的账号", "use")
     select.add_argument("name", metavar="别名", help="已登录的账号别名")
+    for node in (login, status, logout, select):
+        node.add_argument("--network", choices=["direct", "webvpn"], default=argparse.SUPPRESS,
+                          help="只操作直连或 WebVPN 会话，两者分别保存")
 
     schedule = commands(sub(top, "schedule", "查询当前学期课表"), "课表命令")
     for name, label in [("today", "今天"), ("tomorrow", "明天"), ("week", "整周")]:
@@ -224,21 +228,23 @@ def dispatch(args, mock, today):
                 instruction="演示模式返回虚构的匹配流水。")
         return action_cli.portal(result, args, mock)
     if op == "accounts":
-        return [dict(profile="demo", role="undergrad", active=True)] if mock else store.accounts()
+        return [dict(profile="demo", role="undergrad", active=True, network="direct", networks=["direct"])] if mock else store.accounts()
     if op == "floors":
         return [dict(campus=c, floor=f) for c, floors in CAMPUS_FLOORS.items() for f in floors]
     if op in {"status", "auth_status"}:
-        accounts = [] if mock else store.accounts()
-        record = next((a for a in accounts if (a["profile"] == args.profile if args.profile else a["active"])), None)
-        data = dict(session="demo" if mock else "saved" if record else "absent",
-                    role="undergrad" if mock else record["role"] if record else None, verified=False,
-                    profile="demo" if mock else record["profile"] if record else args.profile)
+        record = {} if mock else store.account(args.profile) or {}
+        networks = ["direct"] if mock else record.get("networks", [])
+        network = args.network or ("direct" if mock else record.get("network"))
+        data = dict(session="demo" if mock else "saved" if network in networks else "absent",
+                    role="undergrad" if mock else record.get("role"), verified=False,
+                    profile="demo" if mock else record.get("profile", args.profile),
+                    network=network, networks=networks)
         if op == "status":
             data.update(version=__version__, mode="mock" if mock else "live", today=today.isoformat())
         if op == "status" or not args.check or mock:
             return data
-        if record is None:
-            raise CampusError("AUTH_REQUIRED", "所选账号没有本地登录会话。", 3)
+        if network not in networks:
+            raise CampusError("AUTH_REQUIRED", "所选账号在该网络下没有本地登录会话。", 3)
         args.profile = record["profile"]
         op = "check"
     if mock:
@@ -251,34 +257,27 @@ def dispatch(args, mock, today):
         else:
             result = getattr(campus, "grades" if op == "grade_summary" else op)(args)
     elif op == "use":
-        return store.use(args.name)
+        return store.use(args.name, args.network)
     elif op == "logout":
-        store.logout(args.profile)
-        return dict(session="absent", role=None, verified=False)
+        store.logout(args.profile, args.network)
+        return dict(session="absent", role=None, verified=False, network=args.network)
     else:
         public = op == "calendar" or (op == "classrooms" and args.source == "public")
-        if op == "login":
-            if args.profile is None:
-                args.profile = next((a["profile"] for a in store.accounts() if a["active"]), "default")
-            existing = store.read(profile=args.profile) if args.role is None or args.network is None else None
-            args.role = args.role or (existing[1] if existing else "undergrad")
-            previous = existing[2].get("network", "direct") if existing else "direct"
-            if args.network is None:
-                if args.service != "library":
-                    args.network = previous
-                elif args.qr or previous == "webvpn":
-                    args.network = "webvpn"
-                # 图书馆密码登录留给认证层检测校园网后选择连接方式。
-        saved = None if op == "login" or public else store.read(profile=args.profile)
+        if not public and args.profile is None:
+            args.profile = (store.account() or {}).get("profile")
+        saved = None if op == "login" or public or not args.profile else store.read(profile=args.profile, network=args.network)
         if op != "login" and not public and not saved:
+            option = f" --profile={args.profile}" if args.profile else ""
+            if args.network:
+                option += f" --network {args.network}"
             if getattr(args, "service", None) == "library":
-                option = f" --profile={args.profile}" if args.profile else ""
-                raise CampusError("AUTH_REQUIRED", f"请在个人终端运行 xjtu auth login{option} --service library。校外需先登录 WebVPN，可加 --qr 扫码。", 3)
-            raise CampusError("AUTH_REQUIRED", "请先在个人终端运行 xjtu auth login。", 3)
+                raise CampusError("AUTH_REQUIRED", f"请运行 xjtu auth login{option} --service library。校外需登录 WebVPN。", 3)
+            raise CampusError("AUTH_REQUIRED", f"请先在个人终端运行 xjtu auth login{option}。", 3)
         from .live import run
         result = run("grades" if op == "grade_summary" else op, args, saved)
         if op == "check":
             result["profile"] = args.profile
+            result["networks"] = networks
     if op in {"venue_book", "venue_pay", "homework_submit", "library_manage"}:
         return result if getattr(args, "wait", None) else action_cli.portal(result, args, mock)
     if op == "schedule" and args.changes_file:
@@ -307,6 +306,7 @@ LABELS = dict(course="课程", date="日期", location="地点", start_section="
               room="教室", campus="校区", building="楼栋", capacity="座位", credits="学分", score="成绩", gpa="绩点",
               time="时间", session="会话", role="身份", verified="在线核验", version="版本", mode="模式",
               today="今天", service="站点", active="当前账号", profile="别名", network="网络",
+              networks="已保存网络", reused="复用已有会话",
               term="学期", week="教学周", teacher="教师", area="区域", floor="楼层", name="名称",
               seat_id="座位号", available="可用", year_num="学年码", year="学年", checked="默认",
               total_score="总分", total_grade="总评", items="分项", balance_cents="余额（分）",
@@ -339,6 +339,8 @@ def human(data):
             return "是" if value else "否"
         if value is None:
             return "—"
+        if key == "networks":
+            return "、".join(VALUES.get(v, v) for v in value) or "—"
         if isinstance(value, (dict, list)):
             return json.dumps(value, ensure_ascii=False)
         return VALUES.get(str(value), str(value))

@@ -1,4 +1,5 @@
 """校园端适配。网络请求由 upstream 中的服务模块负责。"""
+from contextlib import ExitStack
 from datetime import date, time
 import re
 import unicodedata
@@ -239,10 +240,6 @@ WRITES_AND_HANDOFFS = {"evaluate", "reserve", "cancel_seat", "set_campus", "venu
 
 
 def fetch(operation, args, saved):
-    version, role, payload = saved
-    if role == "graduate" and (operation in {"exams", "classrooms"} or
-                               (operation == "schedule" and args.source == "jwxt")):
-        raise unavailable("此命令依赖本科教务系统，当前研究生身份缺少已核实的对应接口。")
     site = "academic"
     if operation in {"assignments", "courses", "assignment", "attachment", "replays", "tracks", "recording", "archive", "homework_submit"}:
         site = "lms"
@@ -261,10 +258,27 @@ def fetch(operation, args, saved):
     elif operation == "check":
         site = args.service
 
+    # 只在业务请求前决定使用哪一份会话。明确指定网络时绝不跨网络回退。
+    profile = getattr(args, "profile", None)
+    auto = profile is not None and getattr(args, "network", None) is None
+    network = saved[2].get("network", "direct")
+    if site in auth.DIRECT_ONLY and network == "webvpn":
+        saved = store.read(profile=profile, network="direct") if auto else None
+        if not saved:
+            raise unavailable("此站点仅支持直连，请使用 --network direct 登录。")
+    if site == "library" and network == "direct" and not auth.can_reach_campus_network():
+        saved = store.read(profile=profile, network="webvpn") if auto else None
+        if not saved:
+            raise auth.webvpn_required(profile)
+    version, role, payload = saved
+    if role == "graduate" and (operation in {"exams", "classrooms"} or
+                               (operation == "schedule" and args.source == "jwxt")):
+        raise unavailable("此命令依赖本科教务系统，当前研究生身份缺少已核实的对应接口。")
+
     def query(session):
         if operation == "check":
             auth.verify(session, site)
-            return dict(session="saved", role=role, verified=True, service=site)
+            return dict(session="saved", role=role, verified=True, service=site, network=session.network)
         try:
             return getattr(LiveCampus(session), operation)(args)
         except ServerError as exc:
@@ -272,14 +286,21 @@ def fetch(operation, args, saved):
                 raise expired() from None
             raise
 
-    with auth.Session(role, payload) as session:
-        if session.network == "webvpn" and site in {"card", "fitness", "venue"}:
-            raise unavailable("此站点仅支持直连配置。")
-        if site == "library":
-            auth.ensure_library_access(session, args.profile)
+    with auth.Session(role, payload) as session, ExitStack() as renewal:
+        def renew_site():
+            # 普通读取不持锁。首次授权或失效换票与显式登录互斥，直到核验结果写回。
+            if profile:
+                renewal.enter_context(store.login_lock(profile))
+                current = store.read(metadata=True, profile=profile, network=session.network)
+                if current != (version, role):
+                    raise CampusError("SESSION_CHANGED", "本地会话已被其他进程更新，请核对账号后重新查询。", 3)
+            auth.authorize(session, site)
+
+        if site == "library" and session.network == "webvpn":
+            auth.verify_library_gateway(session, profile)
         try:
             if site not in session.sites:
-                auth.authorize(session, site)
+                renew_site()
                 result = query(session)
             else:
                 try:
@@ -287,7 +308,7 @@ def fetch(operation, args, saved):
                 except CampusError as exc:
                     if exc.code != "AUTH_EXPIRED" or operation in WRITES_AND_HANDOFFS:
                         raise
-                    auth.authorize(session, site)
+                    renew_site()
                     result = query(session)
         except (requests.ConnectionError, requests.Timeout):
             if site == "library" and session.network == "direct" and operation not in WRITES_AND_HANDOFFS:
@@ -300,8 +321,8 @@ def fetch(operation, args, saved):
             raise
         except CampusError as exc:
             if exc.code == "AUTH_EXPIRED":
-                option = f" --profile={args.profile}" if getattr(args, "profile", None) else ""
-                raise CampusError("AUTH_EXPIRED", f"本站需要本人重新验证，请使用原账号运行 xjtu auth login{option} --service {site}。", 3) from None
+                option = f" --profile={profile}" if profile else ""
+                raise CampusError("AUTH_EXPIRED", f"本站需要本人重新验证，请使用原账号运行 xjtu auth login{option} --service {site} --network {session.network}。", 3) from None
             raise
         updated = session.snapshot()
         if updated != payload:

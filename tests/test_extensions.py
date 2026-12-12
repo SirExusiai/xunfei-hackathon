@@ -120,10 +120,13 @@ class LiveExtensions(ExtensionCase):
         self.invoke(["auth", "logout", "--profile", "default"])
         store.save("undergrad", {}, previous=version)
         self.assertIsNone(store.read())
-        self.assertEqual(self.invoke(["auth", "accounts"])["data"], [dict(profile="研", role="graduate", active=False)])
+        self.assertEqual(self.invoke(["auth", "accounts"])["data"],
+                         [dict(profile="研", role="graduate", active=False, network="direct", networks=["direct"])])
         self.assertEqual(store.read(profile="研")[2]["ua"], "B")
 
     def test_qr_authorization_and_cleanup(self):
+        self.enterContext(patch.object(auth.qr_popup, "open_window", return_value=None))
+        self.enterContext(patch.object(auth, "require_terminal"))
         cas = "https://login.xjtu.edu.cn/cas/login"
         statuses = iter(("1", "2", "3"))
         def respond(req, **kw):
@@ -139,7 +142,7 @@ class LiveExtensions(ExtensionCase):
             return reply(req, "<html>成功</html>")
         self.transport(respond)
         session = self.session()
-        with patch.object(auth, "require_terminal"), patch.object(auth.time, "sleep"), redirect_stderr(io.StringIO()) as log:
+        with redirect_stderr(io.StringIO()) as log:
             auth.authorize(session, "academic", interactive=True, qr=True)
         self.assertIn("academic", session.sites)
         qr_file = log.getvalue().split("请打开 ")[1].split("，")[0]
@@ -348,7 +351,8 @@ class LiveExtensions(ExtensionCase):
             # 重新登录时沿用别名的网络设置。站点未通过核验时保留此前的会话。
             saved = store.read(profile="图书馆")
             pages[target] = "<html>维护中</html>"
-            self.assertEqual(self.invoke(login[:-1], 3)["error"]["code"], "AUTH_EXPIRED")
+            self.assertEqual(self.invoke(login[:-1], 4)["error"]["code"], "UPSTREAM_FORMAT")
+            self.assertEqual(grant.call_count, 2)
             self.assertEqual(store.read(profile="图书馆"), saved)
 
     def test_card_and_fitness_bootstrap(self):

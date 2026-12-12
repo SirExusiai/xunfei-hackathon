@@ -1,7 +1,10 @@
 """使用上游 CAS 状态机建立或复用站点会话。"""
+from contextlib import ExitStack
 from getpass import getpass
 from http.cookiejar import Cookie
+import math
 from pathlib import Path
+from queue import Empty, Queue
 import sys
 from tempfile import TemporaryDirectory
 import threading
@@ -10,8 +13,8 @@ from urllib.parse import urlsplit
 
 import requests
 
-from . import store
-from .core import CampusError, expired, unavailable
+from . import qr_popup, store
+from .core import CampusError, expired, invalid, unavailable
 from .upstream.attendance.attendance import Attendance, AttendanceNewLogin, attendance_domain
 from .upstream.auth.constant import (ATTENDANCE_WEBVPN_URL, CAMPUS_CARD_LOGIN_URL, FITNESS_LOGIN_URL, GMIS_LOGIN_URL,
                                     JWXT_LOGIN_URL, LMS_LOGIN_URL, LIBRARY_LOGIN_URL,
@@ -19,7 +22,7 @@ from .upstream.auth.constant import (ATTENDANCE_WEBVPN_URL, CAMPUS_CARD_LOGIN_UR
 from .upstream.auth.new_login import LoginState, NewLogin, is_safety_verify_page
 from .upstream.auth.new_qrcode_login import NewQRCodeLogin, QRCodeLoginMixin, QRCodeLoginStatus
 from .upstream.auth.vpn import getVPNUrl
-from .upstream.auth.util import generate_user_agent
+from .upstream.auth.util import ServerError, generate_user_agent
 from .upstream.card.launch import CardLaunch
 from .upstream.fitness.launch import FitnessLaunch
 from .upstream.jwxt.util import JWXTUtil
@@ -155,9 +158,9 @@ def prompt(message):
     return value.strip()
 
 
-def require_terminal():
-    if not sys.stdin.isatty() or not sys.stderr.isatty():
-        raise CampusError("INTERACTION_REQUIRED", "请本人在交互终端运行 xjtu auth login。", 3)
+def require_terminal(message="请本人在交互终端运行 xjtu auth login。"):
+    if not (sys.stdin and sys.stdin.isatty() and sys.stderr and sys.stderr.isatty()):
+        raise CampusError("INTERACTION_REQUIRED", message, 3)
 
 
 def read_captcha(driver):
@@ -167,29 +170,79 @@ def read_captcha(driver):
         return prompt(f"请打开 {image} 查看图形验证码并输入：")
 
 
-def scan(driver, opts):
-    with TemporaryDirectory(prefix="xjtu-qr-") as directory:
-        path = Path(directory) / "login.png"
-        path.write_bytes(driver.get_qrcode_image())
-        print(f"请打开 {path}，使用移动交通大学扫码，并在手机确认。Ctrl+C 取消。", file=sys.stderr, flush=True)
-        deadline = time.monotonic() + 120
-        last = None
-        while time.monotonic() < deadline:
+def _wait_for_scan(driver, window, timeout=120):
+    # 网络轮询不占用 Tk 主线程。只有主线程能决定是否提交扫码授权。
+    events = Queue()
+    stop = threading.Event()
+    deadline = time.monotonic() + timeout
+
+    def poll():
+        while not stop.is_set() and time.monotonic() < deadline:
             try:
                 result = driver.poll_qrcode_status()
             except requests.Timeout:
+                stop.wait(0.1)
                 continue
+            except Exception as exc:
+                events.put(exc)
+                return
+            events.put(result)
+            if result.status not in {QRCodeLoginStatus.WAITING, QRCodeLoginStatus.SCANNED}:
+                return
+            stop.wait(1)
+
+    worker = threading.Thread(target=poll, daemon=True)
+    scanned = False
+    worker.start()
+    try:
+        while (remaining := deadline - time.monotonic()) > 0:
+            if window and not window.refresh(scanned, math.ceil(remaining)):
+                raise CampusError("CANCELLED", "已取消扫码登录。", 130)
+            try:
+                result = events.get(timeout=min(remaining, 0.05 if window else 0.25))
+            except Empty:
+                continue
+            if isinstance(result, Exception):
+                raise result
             if result.status == QRCodeLoginStatus.AUTHORIZED:
-                return driver.login_qrcode(result.user_id, result.state_key, **opts)
+                if window and not window.refresh(scanned, math.ceil(remaining)):
+                    raise CampusError("CANCELLED", "已取消扫码登录。", 130)
+                return result
             if result.status == QRCodeLoginStatus.CANCELLED:
                 raise CampusError("CANCELLED", "已在手机取消登录。", 130)
             if result.status not in {QRCodeLoginStatus.WAITING, QRCodeLoginStatus.SCANNED}:
                 raise CampusError("AUTH_FAILED", "二维码已失效或站点返回异常，请重新发起扫码。", 3)
-            if result.status == QRCodeLoginStatus.SCANNED and result.status != last:
+            if result.status == QRCodeLoginStatus.SCANNED and not scanned:
+                scanned = True
                 print("已扫描，等待手机确认。", file=sys.stderr, flush=True)
-            last = result.status
-            time.sleep(1)
         raise CampusError("AUTH_FAILED", "等待扫码超时，请重新登录。", 3)
+    finally:
+        stop.set()
+        worker.join(timeout=1.2)
+
+
+def scan(driver, opts):
+    no_display = "当前环境无法显示扫码窗口。请本人在本机交互终端运行相同的登录命令。"
+    with ExitStack() as stack:
+        window = qr_popup.open_window()
+        if window:
+            stack.callback(window.close)
+        else:
+            require_terminal(no_display)
+        image = driver.get_qrcode_image()
+        if window and window.show(image):
+            print("请在本机扫码窗口中使用移动交通大学扫码，并在手机确认。", file=sys.stderr, flush=True)
+        else:
+            if window:
+                stack.close()
+                window = None
+                require_terminal(no_display)
+            directory = stack.enter_context(TemporaryDirectory(prefix="xjtu-qr-"))
+            path = Path(directory) / "login.png"
+            path.write_bytes(image)
+            print(f"请打开 {path}，使用移动交通大学扫码，并在手机确认。Ctrl+C 取消。", file=sys.stderr, flush=True)
+        result = _wait_for_scan(driver, window)
+    return driver.login_qrcode(result.user_id, result.state_key, **opts)
 
 
 def authorize(session, site, *, interactive=False, captcha=False, qr=False):
@@ -215,7 +268,6 @@ def authorize(session, site, *, interactive=False, captcha=False, qr=False):
         if driver._already_authenticated_response is not None or driver._safety_verify_response is not None:
             state, detail = resume(**opts)
         elif interactive and qr:
-            require_terminal()
             state, detail = scan(driver, opts)
         elif interactive:
             require_terminal()
@@ -250,6 +302,7 @@ def authorize(session, site, *, interactive=False, captcha=False, qr=False):
             if not interactive:
                 raise expired()
             if state == LoginState.REQUIRE_MFA:
+                require_terminal("校方要求短信验证，请本人在交互终端完成登录。")
                 if prompt("需要两步验证，发送短信验证码？[y/N] ").lower() != "y":
                     raise CampusError("CANCELLED", "已取消短信验证。", 130)
                 detail.send_verify_code()
@@ -285,12 +338,15 @@ def verify(session, site):
     elif site == "attendance":
         Attendance(session, session.role == "graduate").getFlowRecordWithPage(1, 1)
     elif site == "gateway":
-        if "西安交通大学WebVPN - 资源站点" not in session.get(WEBVPN_LOGIN_URL).text:
+        page = session.get(WEBVPN_LOGIN_URL).text
+        if "西安交通大学WebVPN - 资源站点" not in page:
+            if not any(marker in page for marker in ("登录已过期", "请重新登录", "登录已失效")):
+                raise CampusError("UPSTREAM_FORMAT", "无法确认 WebVPN 的登录状态，请检查网关服务。", 4)
             raise expired()
     elif site == "library":
         page = session.get(LIBRARY_LOGIN_URL).text
         if not any(marker in page for marker in ("btn-group", "tab-select", "qseat", "座位", "scount")):
-            raise expired()
+            raise CampusError("UPSTREAM_FORMAT", "图书馆未返回可核验的座位页面，请稍后再试。", 4)
     elif site in {"card", "fitness"}:
         from .campus_services import CampusCard, Fitness
         if site == "card":
@@ -344,12 +400,8 @@ def webvpn_required(profile):
                        + library_vpn_command(profile) + "。", 3)
 
 
-def ensure_library_access(session, profile):
-    """在访问图书馆或打开办理页前，检查本次连接。只允许当前别名的已验证网关。"""
-    if session.network == "direct":
-        if not can_reach_campus_network():
-            raise webvpn_required(profile)
-        return
+def verify_library_gateway(session, profile):
+    """在通过 WebVPN 访问图书馆前核验当前别名的网关。"""
     if session.network != "webvpn" or "gateway" not in session.sites:
         raise webvpn_required(profile)
     session.gateway_login = True
@@ -366,8 +418,19 @@ def ensure_library_access(session, profile):
         session.gateway_login = False
 
 
-def login(args):
-    require_terminal()
+DIRECT_ONLY = {"card", "fitness", "venue"}
+
+
+def _select_login_network(args, account):
+    if args.network is None:
+        if args.service in DIRECT_ONLY:
+            args.network = "direct"
+        elif args.service != "library":
+            args.network = account.get("network", "direct")
+        elif args.qr or account.get("network") == "webvpn":
+            args.network = "webvpn"
+    if args.network == "webvpn" and args.service in DIRECT_ONLY:
+        raise unavailable("此站点在上游仅支持直连。")
     if args.service == "library" and args.network != "webvpn":
         if can_reach_campus_network():
             args.network = "direct"
@@ -375,11 +438,59 @@ def login(args):
             raise webvpn_required(args.profile)
         else:
             args.network = "webvpn"
-            print("未检测到校园网直连，先登录 WebVPN 网关。", file=sys.stderr)
+            print("未检测到校园网直连，改用 WebVPN。", file=sys.stderr)
+
+
+def _verified(session, site):
+    """仅明确的认证失效可以触发后续登录。超时、数据异常和权限错误直接上报。"""
+    try:
+        verify(session, site)
+        return True
+    except CampusError as exc:
+        if exc.code != "AUTH_EXPIRED":
+            raise
+    except ServerError as exc:
+        if str(exc.code) != "401":
+            raise
+    return False
+
+
+def _resume(args, saved):
+    version, role, data = saved
+    with Session(role, data) as session:
+        if session.network == "webvpn":
+            session.gateway_login = True
+            try:
+                if "gateway" not in session.sites or not _verified(session, "gateway"):
+                    return False
+            finally:
+                session.gateway_login = False
+        if args.service not in session.sites or not _verified(session, args.service):
+            # 首次访问本站或站点票据失效，先用同一网络的 CAS 会话静默换票。
+            try:
+                authorize(session, args.service)
+            except CampusError as exc:
+                if exc.code != "AUTH_EXPIRED":
+                    raise
+                if session.network == "direct":
+                    return False
+                # 网关仍然有效，站点需要独立验证时不要再申请网关二维码。
+                if args.qr and args.service == "library":
+                    raise CampusError("INTERACTION_REQUIRED", "WebVPN 已登录，图书馆仍需验证。请在个人终端去掉 --qr 使用密码登录。", 3) from None
+                authorize(session, args.service, interactive=True, captcha=args.captcha, qr=args.qr)
+            verify(session, args.service)
+        updated = session.snapshot()
+        if updated != data:
+            store.save(role, updated, previous=version)
+        store.use(args.profile, args.network)
+        return True
+
+
+def _new_login(args):
+    if not args.qr:
+        require_terminal()
     with Session(args.role, {"network": args.network}) as session:
         if args.network == "webvpn":
-            if args.service in {"card", "fitness", "venue"}:
-                raise unavailable("此站点在上游仅支持直连。")
             session.gateway_login = True
             try:
                 authorize(session, "gateway", interactive=True, captcha=args.captcha, qr=args.qr)
@@ -392,6 +503,21 @@ def login(args):
         else:
             authorize(session, args.service, interactive=True, captcha=args.captcha, qr=args.qr)
         verify(session, args.service)
-        store.save(args.role, session.snapshot(), profile=args.profile or "default")
-    return dict(session="saved", role=args.role, verified=True, service=args.service,
-                profile=args.profile or "default", network=args.network)
+        store.save(args.role, session.snapshot(), profile=args.profile)
+
+
+def login(args):
+    args.profile = args.profile or "default"
+    with store.login_lock(args.profile):
+        # 锁内读取，复用其他进程刚完成的登录。
+        account = store.account(args.profile) or {}
+        args.role = args.role or account.get("role", "undergrad")
+        if account and account["role"] != args.role:
+            raise invalid("该别名已绑定其他身份，请为新身份使用不同别名。")
+        _select_login_network(args, account)
+        saved = None if args.force else store.read(profile=args.profile, network=args.network)
+        reused = bool(saved and _resume(args, saved))
+        if not reused:
+            _new_login(args)
+        return dict(session="saved", role=args.role, verified=True, service=args.service,
+                    profile=args.profile, network=args.network, reused=reused)
