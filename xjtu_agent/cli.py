@@ -501,6 +501,8 @@ def main(argv=None):
                 today = parse_date(os.environ["XJTU_MOCK_DATE"])
             data = dispatch(args, mock, today)
         reply = dict(ok=True, data=data, meta=dict(source="mock" if mock else "xjtutoolbox", fetched_at=clock().isoformat()))
+        if args and args.operation == "fitness_scores" and data is None:
+            reply["meta"]["message"] = f"{args.year} 学年体测成绩无记录。"
         for key in ("cache_age", "selected_term", "term_basis", "unmapped_courses", "failed_courses", "failed_sources", "provider_name"):
             if hasattr(args, key):
                 reply["meta"][key] = getattr(args,key)
@@ -552,7 +554,7 @@ def main(argv=None):
             print(f"使用了 {args.cache_age} 秒前的缓存，可加 --refresh 重新查询。",file=sys.stderr)
         if args and args.operation in ("jobs","lectures","fairs"):
             print(f"官网第 {args.page} 页，可用 --page 查看其他页。",file=sys.stderr)
-        print(human(reply["data"]))
+        print(reply["meta"].get("message") or human(reply["data"]))
         for key in ("failed_courses", "failed_sources"):
             if reply["meta"].get(key):
                 print("部分结果未取得", reply["meta"][key], file=sys.stderr)

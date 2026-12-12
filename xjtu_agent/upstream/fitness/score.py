@@ -117,7 +117,7 @@ class Fitness:
             ))
         return years
 
-    def get_score(self, year_num: str) -> FitnessScore:
+    def get_score(self, year_num: str) -> FitnessScore | None:
         response = self.session.post(
             self.SCORE_URL,
             data={"year_num": year_num},
@@ -128,6 +128,9 @@ class Fitness:
         if payload.get("status") != 1:
             raise ServerError(1, payload.get("info") or "查询体测成绩失败")
         data = payload.get("data")
+        # 无成绩时学校返回成功状态和空数组，其他异常结构仍按错误处理。
+        if data == [] and payload.get("info") == "未查询到该学年体测成绩":
+            return None
         if not isinstance(data, Mapping):
             raise ServerError(1, "体测成绩数据为空")
         items = []
