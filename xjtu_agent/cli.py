@@ -164,7 +164,7 @@ def build_parser():
     sub(fitness, "scores", "查看该学年总评与分项成绩", "fitness_scores").add_argument(
         "--year", required=True, metavar="学年", help="使用 years 返回的四位学年编号")
     card = commands(sub(top, "card", "查询本人校园卡"), "校园卡命令")
-    sub(card, "balance", "查看余额和卡状态，金额单位为分", "balance")
+    sub(card, "balance", "查看余额和卡状态，金额单位为分。需单独认证时运行 xjtu auth login --service card（仅直连）", "balance")
     tx = sub(card, "transactions", "分页查询指定日期内的流水，金额单位为分", "transactions")
     pagination(tx)
     date_range(tx)
@@ -347,6 +347,22 @@ def human(data):
     return "\n".join("  ".join(f"{LABELS.get(k, k)} {display(k, v, row)}" for k, v in row.items()) for row in rows) or "没有符合条件的记录。"
 
 
+def card_login_error(args, error):
+    """补全校园卡认证指引，避免把用户引回默认的教务登录。"""
+    if error.code not in {"AUTH_REQUIRED", "AUTH_EXPIRED", "INTERACTION_REQUIRED", "UNSUPPORTED"}:
+        return error
+    op = args.operation
+    if not (op in {"balance", "transactions"} or (op == "recharge" and args.wait)
+            or (op in {"login", "auth_status"} and args.service == "card")):
+        return error
+    option = f" --profile={args.profile}" if args.profile else ""
+    command = f"xjtu auth login --service card --network direct{option}"
+    if error.code == "UNSUPPORTED" or args.network == "webvpn":
+        return unavailable(f"校园卡仅支持直连，不支持单独扫码。请本人在交互终端运行 {command}。")
+    return CampusError(error.code, "教务扫码后，校园卡仍可能需要单独验证。"
+                       f"请本人在交互终端运行 {command}，按提示完成统一身份认证。", error.exit_code)
+
+
 def main(argv=None):
     tokens = list(sys.argv[1:] if argv is None else argv)
     structured = "--json" in tokens
@@ -388,7 +404,7 @@ def main(argv=None):
                 raise CampusError("UPSTREAM_FORMAT", "校园站点返回了无法表示为 JSON 的数据。", 4) from None
     except Exception as exc:
         if isinstance(exc, CampusError):
-            err = exc
+            err = card_login_error(args, exc) if args is not None and not mock else exc
         elif isinstance(exc, ImportError):
             err = CampusError("DEPENDENCY_MISSING", "真实模式需要安装依赖：python -m pip install \".[live]\"", 6)
         elif isinstance(exc, (OSError, sqlite3.Error)):
