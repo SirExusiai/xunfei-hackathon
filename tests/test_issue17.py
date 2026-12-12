@@ -15,6 +15,35 @@ from xjtu_agent.mock import MockCampus
 
 
 class Diagnostics(ExtensionCase):
+    def test_webvpn_gateway_survives_site_logout_offline(self):
+        cmd = "auth status --all".split()
+
+        def snapshot():
+            rows = self.invoke(cmd)["data"]
+            webvpn = [r for r in rows if r["network"] == "webvpn"]
+            self.assertEqual(webvpn, self.invoke(cmd + ["--network", "webvpn"])["data"])
+            self.assertEqual(sum(r["service"] == "gateway" for r in rows), 1)
+            self.assertTrue(all(r["verified"] is None for r in rows))
+            self.assertNotIn("private", str(rows))
+            return {r["service"]: r for r in webvpn}
+
+        with patch("socket.socket.connect", side_effect=AssertionError):
+            self.assertEqual(snapshot()["gateway"]["session"], "absent")
+            self.assertFalse(store.directory().exists())
+            store.save("undergrad", dict(network="webvpn", sites=["gateway", "library"],
+                                         identity="private-id", cookies=[dict(scope="library", value="private")],
+                                         checked={"library": "2026-12-12"}))
+            rows = snapshot()
+            self.assertEqual(rows["gateway"]["session"], "saved")
+            self.assertIsNone(rows["gateway"]["checked"])
+            self.assertEqual(rows["library"]["session"], "saved")
+            self.invoke("auth logout --network webvpn --service library".split())
+            rows = snapshot()
+            self.assertEqual(rows["gateway"]["session"], "saved")
+            self.assertEqual(rows["library"]["session"], "blocked")
+            self.assertIsNone(rows["library"]["checked"])
+            self.assertNotIn("gateway", str(self.invoke(cmd + ["--network", "direct"])["data"]))
+
     def test_sites_offline_and_scope(self):
         cmd = "auth status --all".split()
         with patch("socket.socket.connect", side_effect=AssertionError):

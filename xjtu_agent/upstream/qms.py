@@ -438,4 +438,5 @@ class QMSAutoJudge:
         payload = dict(response=copy.deepcopy(detail["response"]),
                        extension_data={"lecturers": None, "slots": [], "is_new_response": False},
                        video_info=None, more_survey_answers=answers, status="ENABLED")
-        self._request("PUT", f"/api/quality/more-survey/responses/{questionnaire.response_id}", json=payload)
+        self._request("PUT", f"/api/quality/more-survey/responses/{questionnaire.response_id}",
+                      json=payload, allow_redirects=False)

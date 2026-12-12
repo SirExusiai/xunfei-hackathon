@@ -37,7 +37,7 @@ class LMSSemester(TypedDict):
     """
     思源学堂上获取到的，课程所属学期的信息
     """
-    id: int
+    id: Optional[int]
     code: str
     name: Optional[str]
     real_name: Optional[str]
@@ -80,11 +80,11 @@ class LMSCourseSummary(TypedDict):
     # 课程的名称
     name: str
     # 课程代码，比如 SOFT510711
-    course_code: str
+    course_code: Optional[str]
     # 课程的学科代码
     subject_code: Optional[str]
     # 课程类型数字；暂时不确定是什么含义
-    course_type: int
+    course_type: Optional[int]
     # 课程的学分
     credit: Optional[str]
     # 课程是否必修
@@ -104,15 +104,15 @@ class LMSCourseSummary(TypedDict):
     # 不知道什么意思，似乎没有意义，全是 null
     study_completeness: Any
     # 学年信息
-    academic_year: LMSAcademicYear
+    academic_year: Optional[LMSAcademicYear]
     # 学期信息
-    semester: LMSSemester
+    semester: Optional[LMSSemester]
     # 开课单位信息
     department: LMSDepartment
     # 教师信息
     instructors: list[LMSInstructor]
     # 学生数量等杂项信息
-    course_attributes: LMSCourseAttributes
+    course_attributes: Optional[LMSCourseAttributes]
 
 
 class LMSActivityBrief(TypedDict):

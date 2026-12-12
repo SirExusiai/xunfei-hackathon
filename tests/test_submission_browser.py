@@ -17,12 +17,13 @@ class BrowserSubmission(ExtensionCase):
     def test_school_form_and_ambiguous_upload(self):
         from playwright.sync_api import Browser, BrowserType
         from xjtu_agent.auth import Session
+        from xjtu_agent.actions import file_info
         from xjtu_agent.submission import submit_files
 
         target = "https://lms.xjtu.edu.cn/course/12/learning-activity#/21"
         file = self.root / "report.txt"
         file.write_text("fixture only", encoding="utf-8")
-        files = SimpleNamespace(file=[str(file)])
+        files = SimpleNamespace(file=[str(file)], file_info=[file_info(file)])
         channel = os.environ["XJTU_BROWSER_TEST_CHANNEL"]
         page_html = """<meta charset="UTF-8"><h1>实验一</h1>
         <button onclick="document.querySelector('dialog').showModal()">提交作业</button>

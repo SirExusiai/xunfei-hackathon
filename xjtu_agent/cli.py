@@ -10,7 +10,7 @@ from dataclasses import asdict
 import sqlite3
 import sys
 
-from . import __version__, store, action_cli, dashboard, discovery
+from . import __version__, store, action_cli, actions, dashboard, discovery
 from .core import CampusError, clock, invalid, parse_date, unavailable
 from .mock import MockCampus
 from .exports import export_rooms
@@ -63,6 +63,8 @@ def build_parser():
         return node
 
     top = commands(root, "校园服务")
+    schema = sub(top, "schema", "离线查看命令树或单条命令的参数、限制和交互要求", "schema")
+    schema.add_argument("path", nargs="*", metavar="命令", help="如 lms assignments list，省略则列出全部命令")
     sub(top, "status", "查看 CLI 模式、版本和本地会话", "status")
     auth = commands(sub(top, "auth", "管理校园身份认证"), "认证命令")
     login = sub(auth, "login", "先核验并复用已有会话，必要时登录", "login")
@@ -264,6 +266,11 @@ def prepare(args, today):
 def dispatch(args, mock, today):
     op = args.operation
     prepare(args, today)
+    if op in action_cli.WRITES_AND_HANDOFFS | {"preview"}:
+        args.action_mock = mock
+        args.action_network = args.network or ("direct" if mock else None)
+        if mock:
+            args.action_identity = "mock"
     if op in dashboard.OPERATIONS:
         args.provider_name = "local" if op=="doctor" else "campus"
         return dashboard.run(args,mock,today,dispatch)
@@ -423,6 +430,7 @@ LABELS = dict(question="题目", choice="选项", course="课程", date="日期"
               networks="已保存网络", reused="复用已有会话",
               term="学期", week="教学周", teacher="教师", area="区域", floor="楼层", name="名称",
               seat_id="座位号", available="可用", year_num="学年码", year="学年", checked="默认",
+              current="当前值", area_name="区域名称", swap="允许换座", sha256="SHA-256",
               total_score="总分", total_grade="总评", items="分项", balance_cents="余额（分）",
               pending_amount_cents="未结算（分）", frozen="冻结", lost="挂失", expire_date="有效期",
               card_type="卡种", records="流水", total="总记录数", attachments="附件", bytes="字节",
@@ -437,7 +445,7 @@ VALUES = dict(demo="演示", saved="已保存", absent="无", undergrad="本科�
               requires_user_action="待本人办理", matching_transaction_found="已查到匹配的新流水", order_found="已查到新订单",
               order_updated="学校已更新订单状态", cancelled="已取消", draft="待填", preview="预览", live="真实", pending="未提交", submitted="已提交", unknown="未知", valid="有效", invalid="未匹配",
               normal="正常", late="迟到", absence="缺勤", leave="请假", not_required="免考勤",
-              direct="直连", webvpn="校园 WebVPN", east="兴庆", west="雁塔", inno="创新港")
+              direct="直连", webvpn="校园 WebVPN", gateway="WebVPN 网关", east="兴庆", west="雁塔", inno="创新港")
 
 
 VALUES.update(blocked="已退出", absent="未保存", restricted="无下载权限", over_limit="超过上限",
@@ -461,6 +469,13 @@ def human(data):
         return "没有符合条件的记录。"
     if isinstance(data, str):
         return data.rstrip()
+    if isinstance(data, dict) and data.get("status") == "preview" and "target" in data:
+        target = data["target"]
+        parts = [human({k: v for k, v in target.items() if not isinstance(v, (list, dict))})]
+        for name, label in (("current", "原预约"), ("files", "待交文件"), ("details", "订单明细")):
+            if isinstance(target.get(name), (list, dict)) and target[name]:
+                parts.append(label + "\n" + human(target[name]))
+        return "\n".join(parts)
     if isinstance(data, dict) and "manifest" in data:
         lines = [human({k:v for k,v in data.items() if k != "manifest"})]
         for course in data["manifest"]:
@@ -547,26 +562,36 @@ def main(argv=None):
         captured = io.StringIO()
         try:
             with redirect_stdout(captured):
-                args = build_parser().parse_args(tokens)
+                parser = build_parser()
+                args = parser.parse_args(tokens)
         except SystemExit as finish:
             if finish.code != 0:
                 raise
             data = captured.getvalue().rstrip()
         else:
-            today = clock().date()
-            if mock and os.environ.get("XJTU_MOCK_DATE"):
-                today = parse_date(os.environ["XJTU_MOCK_DATE"])
-            data = dispatch(args, mock, today)
+            if args.operation == "schema":
+                from .command_schema import describe
+                data = describe(parser, args.path)
+                args.provider_name = "local"
+            else:
+                today = clock().date()
+                if mock and os.environ.get("XJTU_MOCK_DATE"):
+                    today = parse_date(os.environ["XJTU_MOCK_DATE"])
+                data = dispatch(args, mock, today)
         reply = dict(ok=True, data=data, meta=dict(source="mock" if mock else "xjtutoolbox", fetched_at=clock().isoformat()))
+        if receipt := actions.receipt(args, mock, data):
+            reply["meta"]["action"] = receipt
         if args and args.operation == "fitness_scores" and data is None:
             reply["meta"]["message"] = f"{args.year} 学年体测成绩无记录。"
         for key in ("cache_age", "selected_term", "term_basis", "unmapped_courses", "failed_courses", "failed_sources", "provider_name"):
             if hasattr(args, key):
                 reply["meta"][key] = getattr(args,key)
-        if args and args.operation in {"agenda", "today", "todo", "study_space", "assignments", "poll", "watch"}:
+        if getattr(args, "unmapped_courses", 0):
+            reply["meta"]["next_step"] = "部分课程学期未知，请用 xjtu lms courses 和 xjtu lms assignments list 不限学期补查。"
+        if args and args.operation in {"agenda", "today", "todo", "study_space", "courses", "assignments", "poll", "watch"}:
             incomplete = any(reply["meta"].get(k) for k in ("failed_sources", "failed_courses", "unmapped_courses"))
             reply["meta"]["complete"] = not (incomplete or isinstance(data, dict) and data.get("errors"))
-        if not mock and args and hasattr(args,"provider_name"):
+        if args and hasattr(args,"provider_name") and (not mock or args.operation == "schema"):
             reply["meta"]["source"]=args.provider_name
         if args and args.operation in ("jobs","lectures","fairs"):
             reply["meta"].update(page=args.page, scope="page")
@@ -603,15 +628,22 @@ def main(argv=None):
     except KeyboardInterrupt:
         code = 130
         reply = dict(ok=False, error=dict(code="CANCELLED", message="操作已取消。"))
+    if code:
+        error = reply["error"]
+        actions.normalize_error(args, error)
+        if receipt := actions.receipt(args, mock, error=error["code"]):
+            error["action"] = receipt
     if structured:
         print(json.dumps(reply, ensure_ascii=False) if code else rendered)
     elif code:
         print(reply["error"]["message"], file=sys.stderr)
+        if receipt := reply["error"].get("action"):
+            print(receipt["next_step"], receipt["verify_command"], file=sys.stderr)
     else:
         if getattr(args,"term_basis",None) == "calendar_estimate":
             print(f"当前学期按日期估算为 {args.selected_term}，可用 --term 指定。",file=sys.stderr)
         if getattr(args,"unmapped_courses",0):
-            print(f"有 {args.unmapped_courses} 门课程的学期未知，请取消学期筛选核对。",file=sys.stderr)
+            print(reply["meta"]["next_step"], file=sys.stderr)
         for event in reply["meta"].get("conflicts", []):
             print(f'课表冲突 {event["date"]} 第{event["start_section"]}–{event["end_section"]}节 '
                   + "、".join(event["courses"]), file=sys.stderr)
@@ -619,7 +651,19 @@ def main(argv=None):
             print(f"使用了 {args.cache_age} 秒前的缓存，可加 --refresh 重新查询。",file=sys.stderr)
         if args and args.operation in ("jobs","lectures","fairs"):
             print(f"官网第 {args.page} 页，可用 --page 查看其他页。",file=sys.stderr)
-        print(reply["meta"].get("message") or human(reply["data"]))
+        if args and args.operation == "schema":
+            from .command_schema import format_description
+            print(format_description(data))
+        else:
+            if mock and reply["meta"].get("action"):
+                print("【演示数据，未办理真实业务】")
+            print(reply["meta"].get("message") or human(reply["data"]))
+        if receipt := reply["meta"].get("action"):
+            if receipt.get("preview_id"):
+                print(f"账号别名 {receipt['profile']}  网络 {receipt['network']}  {receipt['impact']}")
+                print(f"一次性预览编号 {receipt['preview_id']}（10 分钟有效）")
+            if receipt.get("next_step") != data.get("instruction"):
+                print(" ".join(filter(None, (receipt.get("evidence"), receipt["next_step"]))))
         for key in ("failed_courses", "failed_sources"):
             if reply["meta"].get(key):
                 print("部分结果未取得", reply["meta"][key], file=sys.stderr)

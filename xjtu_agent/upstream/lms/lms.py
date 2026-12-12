@@ -50,14 +50,7 @@ class LMSUtil:
         if not isinstance(courses, list):
             raise ValueError("Unexpected response from /api/my-courses: 'courses' is not a list.")
 
-        extracted_courses = []
-        for one in courses:
-            if isinstance(one, dict):
-                result = self._extract_course_summary(one)
-                if result is not None:
-                    extracted_courses.append(result)
-
-        return extracted_courses
+        return [self._extract_course_summary(one) for one in courses]
 
     def get_course_activities(self, course_id: int) -> list[LMSActivityBrief]:
         """获取课程活动列表。这里返回的内容是活动的简要信息，只包含在 LMSActivityBrief 中定义的字段。"""
@@ -89,8 +82,12 @@ class LMSUtil:
         return data["list"]
 
     @staticmethod
-    def _extract_course_summary(course: Mapping[str, Any]) -> Optional[LMSCourseSummary]:
-        instructors_raw = course.get("instructors", [])
+    def _extract_course_summary(course: Mapping[str, Any]) -> LMSCourseSummary:
+        # 2026-12-12: 缺少学期的可见课程仍可能有作业。仅要求可用的课程 ID 和名称。
+        if (not isinstance(course, Mapping) or not str(course.get("id")).isdecimal()
+                or not isinstance(course.get("name"), str) or not course["name"].strip()):
+            raise ValueError("思源学堂课程缺少有效的 ID 或名称")
+        instructors_raw = course.get("instructors") or []
         # 教师的信息
         instructors: List[LMSInstructor] = []
         for one in instructors_raw:
@@ -103,13 +100,13 @@ class LMSUtil:
                     avatar_big_url=one.get("avatar_big_url"),
                 )
                 instructors.append(instructor)
-            except (KeyError, ValueError):
+            except (KeyError, TypeError, ValueError):
                 continue
 
-        academic_year = course.get("academic_year", {})
-        semester = course.get("semester", {})
-        department = course.get("department", {})
-        course_attributes = course.get("course_attributes", {})
+        academic_year = course.get("academic_year")
+        semester = course.get("semester")
+        department = course.get("department") or {}
+        course_attributes = course.get("course_attributes")
 
         # 课程针对的年级信息。注意有些课程可能没有这个字段，我们用 None 表示缺失。
         grade: Optional[LMSGrade] = course.get("grade", None)
@@ -119,19 +116,15 @@ class LMSUtil:
                     "id": int(grade["id"]),
                     "name": grade["name"],
                 }
-            except (KeyError, ValueError):
+            except (KeyError, TypeError, ValueError):
                 grade = None
-
-        # 有一些不完整课程的 academic_year 或 semester 可能是 None（而不是不存在）。我们忽略这些课程。
-        if academic_year is None or semester is None or department is None or course_attributes is None:
-            return None
 
         try:
             result: LMSCourseSummary = {
-                "id": course["id"],
+                "id": int(course["id"]),
                 "name": course["name"],
-                "course_code": course["course_code"],
-                "course_type": course["course_type"],
+                "course_code": course.get("course_code"),
+                "course_type": course.get("course_type"),
                 "credit": course.get("credit"),
                 "compulsory": course.get("compulsory"),
                 "start_date": course.get("start_date"),
@@ -143,14 +136,14 @@ class LMSUtil:
                     "code": academic_year["code"],
                     "name": academic_year["name"],
                     "sort": academic_year.get("sort"),
-                },
+                } if isinstance(academic_year, Mapping) and academic_year.keys() >= {"id", "code", "name"} else None,
                 "semester": {
-                    "id": semester["id"],
+                    "id": semester.get("id"),
                     "code": semester["code"],
-                    "name": semester["name"],
-                    "real_name": semester["real_name"],
+                    "name": semester.get("name"),
+                    "real_name": semester.get("real_name"),
                     "sort": semester.get("sort"),
-                },
+                } if isinstance(semester, Mapping) and semester.get("code") else None,
                 "department": {
                     "id": department.get("id"),
                     "name": department.get("name"),
@@ -165,11 +158,11 @@ class LMSUtil:
                     "published": course_attributes["published"],
                     "student_count": course_attributes["student_count"],
                     "teaching_class_name": course_attributes.get("teaching_class_name"),
-                },
+                } if isinstance(course_attributes, Mapping) and course_attributes.keys() >= {"published", "student_count"} else None,
             }
 
         except KeyError:
-            raise ValueError(f"Invalid course summary data: {course!r}")
+            raise ValueError("思源学堂课程摘要格式有误") from None
 
         return result
 

@@ -393,35 +393,62 @@ def clear_learning(profile, network):
     with closing(database()) as db, db:
         return db.execute(
             """DELETE FROM cache WHERE name=? AND (? IS NULL OR network=?)
-               AND (key IN ('courses', 'courses:v2') OR key LIKE 'tasks:%')""",
+               AND (key IN ('courses', 'courses:v2', 'courses:v3') OR key LIKE 'tasks:%')""",
             (profile, network, network),
         ).rowcount
 
 
-def flush_cache(profile, network):
-    with closing(database()) as db, db:
-        db.execute("DELETE FROM cache WHERE name=? AND network=?", (profile, network))
+PREVIEW_TTL = 600
 
 
-def preview_guard(profile, network, identity, detail, data, submit):
-    """Persist only a short-lived digest, consumed atomically before submission."""
+def preview_guard(profile, network, identity, detail, data, submit, *, operation="evaluate",
+                  preview_id=None, mock=False, version=None):
+    """Bind a single-use confirmation to a snapshot, without storing its contents."""
     from hashlib import sha256
 
-    raw = json.dumps([identity, detail, data], ensure_ascii=True, sort_keys=True).encode()
-    digest = sha256(raw).digest()
-    key = "preview:" + str(data["id"])
-    with closing(database()) as db, db:
+    key = "preview:" + operation
+    if operation == "evaluate":
+        key += ":" + sha256(str(data["id"]).encode()).hexdigest()
+    raw = json.dumps([profile, network, identity, operation, detail, data], sort_keys=True).encode()
+    digest = sha256(raw).hexdigest()
+    nonce = uuid.uuid4().hex if not submit else preview_id
+
+    changed = False
+
+    def check(record):
+        nonlocal changed
         if not submit:
-            db.execute(
-                "INSERT OR REPLACE INTO cache VALUES(?,?,?,?,?)", (profile, network, key, time.time(), digest)
-            )
-            return
-        db.execute("BEGIN IMMEDIATE")
-        record = db.execute(
-            "SELECT stamp,value FROM cache WHERE name=? AND network=? AND key=?", (profile, network, key)
-        ).fetchone()
-        db.execute("DELETE FROM cache WHERE name=? AND network=? AND key=?", (profile, network, key))
-    if not record or record[1] != digest or not 0 <= time.time() - record[0] <= 600:
-        raise CampusError(
-            "PREVIEW_CHANGED", "缺少有效预览或答卷已变化，请重新运行 evaluations preview 核对。", 3
-        )
+            return [time.time(), nonce, digest]
+        # Backward-compatible, explicitly confirmed single command. Never downgrade
+        # an outstanding preview, an ID-bearing confirmation or a questionnaire.
+        if not record and preview_id is None and operation != "evaluate":
+            return None
+        implicit = operation == "evaluate" and preview_id is None
+        if not record or (not implicit and record[1] != preview_id):
+            raise CampusError("PREVIEW_CHANGED", "请用当前预览编号确认，缺少有效预览时请重新预览。", 3)
+        # A matching ID is consumed even when the target changed. Raise only
+        # after committing the deletion so a stale answer cannot be replayed.
+        changed = not 0 <= time.time() - record[0] <= PREVIEW_TTL or record[2] != digest
+        return None
+
+    if mock:
+        from .demo_actions import state
+        state(key + ":" + network, None, update=check, profile=profile)
+    else:
+        with closing(database()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if version and not db.execute(
+                "SELECT 1 FROM sessions WHERE name=? AND network=? AND version=?", (profile, network, version)
+            ).fetchone():
+                raise CampusError("SESSION_CHANGED", "会话已变更，请重新核对账号并预览。", 3)
+            params = (profile, network, key)
+            if not submit:
+                db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?,?,?)",
+                           (*params, time.time(), json.dumps([nonce, digest]).encode()))
+            else:
+                row = db.execute("SELECT stamp,value FROM cache WHERE name=? AND network=? AND key=?", params).fetchone()
+                check([row[0], *json.loads(row[1])] if row else None)
+                db.execute("DELETE FROM cache WHERE name=? AND network=? AND key=?", params)
+    if changed:
+        raise CampusError("PREVIEW_CHANGED", "预览已过期或内容变化，请重新预览并由本人确认。", 3)
+    return nonce

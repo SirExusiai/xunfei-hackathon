@@ -1,11 +1,12 @@
 """已核实的校园业务与需要本人在官方页面完成的步骤。"""
 from collections import Counter
 from datetime import timedelta
+from functools import partial
 import sys
 import time
 from urllib.parse import urlencode
 
-from . import action_cli
+from . import action_cli, actions
 from .core import CampusError, clock, invalid
 from .upstream.card.campus_card import CampusCard
 from .upstream.library.seats import BASE_URL as LIBRARY_URL, Library, cancel_seat, reserve_seat
@@ -22,7 +23,7 @@ class ServiceActions:
         return Library(self.session).campus()
 
     def set_campus(self, args):
-        return Library(self.session).campus(args.campus)
+        return Library(self.session).campus(args.campus, before_write=partial(actions.review, args))
 
     def library_manage(self, args):
         url = LIBRARY_URL + "/my/"
@@ -32,10 +33,11 @@ class ServiceActions:
         return dict(status="requires_user_action", url=url, instruction="到馆后进入本人预约，按页面提供的签到、暂离或返回按钮办理。")
 
     def reserve(self, args):
-        return reserve_seat(Library(self.session), args.area, args.seat, args.swap)
+        return reserve_seat(Library(self.session), args.area, args.seat, args.swap,
+                            before_write=partial(actions.review, args))
 
     def cancel_seat(self, args):
-        return cancel_seat(Library(self.session), args.seat)
+        return cancel_seat(Library(self.session), args.seat, before_write=partial(actions.review, args))
 
     def _questionnaires(self):
         if self.graduate:
@@ -60,16 +62,14 @@ class ServiceActions:
         answers = judge.build_more_survey_answers(detail, args.percent, args.comment, review=review)
         data = dict(id=q.response_id, course=q.course_name, teacher=q.BPJS, percent=args.percent,
                     comment=args.comment, answers=answers, review=review, status="preview")
-        from .store import preview_guard
-        preview_guard(args.profile, self.session.network, self.session.identity, detail, data,
-                      args.operation == "evaluate")
-        if args.operation == "evaluate":
-            # Use exactly the answers just constructed from this version of the survey.
-            judge.submit_prepared(q, detail, answers)
-            _, finished = judge.get_questionnaires()
-            if not any(item.response_id == q.response_id for item in finished):
-                raise CampusError("ACTION_UNVERIFIED", "已发送评教，学校尚未显示已完成，请先查 evaluations list。", 4)
-            data["status"] = "submitted"
+        if preview := actions.review(args, data, detail):
+            return preview
+        judge.submit_prepared(q, detail, answers)
+        args.waiting_for_record = True
+        _, finished = judge.get_questionnaires()
+        if not any(item.response_id == q.response_id for item in finished):
+            raise CampusError("ACTION_UNVERIFIED", "已发送评教，学校尚未显示已完成，请先查 evaluations list。", 4)
+        data["status"] = "submitted"
         return data
 
     preview = evaluate
@@ -83,9 +83,12 @@ class ServiceActions:
                 for s in VenueUtil(self.session).get_available_slots(args.venue_id, args.date.isoformat())]
 
     def orders(self, args):
-        return [dict(id=o.orderid, venue=o.venue_name, created_at=o.createdate, status=o.status_text,
-                     price=o.price, details=[dict(date=d.date, area=d.area_name, time=d.time_slot) for d in o.details])
-                for o in VenueUtil(self.session).get_orders()]
+        return [self._order(o) for o in VenueUtil(self.session).get_orders()]
+
+    @staticmethod
+    def _order(o):
+        return dict(id=o.orderid, venue=o.venue_name, created_at=o.createdate, status=o.status_text,
+                    price=o.price, details=[dict(date=d.date, area=d.area_name, time=d.time_slot) for d in o.details])
 
     def venue_book(self, args):
         if not any(v["id"] == args.venue_id for v in self.venues(args)):
@@ -132,9 +135,12 @@ class ServiceActions:
         order = next((o for o in api.get_orders() if o.orderid == args.id), None)
         if order is None:
             raise invalid("未找到本人的这笔订单。")
+        if preview := actions.review(args, self._order(order), order.status):
+            return preview
         if order.status != 2:
             try:
                 api.cancel_order(order.orderid)
+                args.waiting_for_record = True
                 cancelled = any(o.orderid == args.id and o.status == 2 for o in api.get_orders())
             except VenueAPIError:
                 raise CampusError("ACTION_UNVERIFIED", "取消请求发出后场馆系统返回提示页，请先查 venues orders，勿重复取消。", 4) from None
@@ -174,10 +180,16 @@ class ServiceActions:
                    instruction="在作业页面选择“提交作业”，核对文件并保存。用 lms assignments show 核对学校记录。")
         if args.file:
             from .submission import submit_files
-            if self.assignment(args)["status"] != "pending":
+            task = self.assignment(args)
+            if task["id"] != args.assignment_id or task["title"] != detail["title"] or task["status"] != "pending":
                 raise invalid("该作业状态并非明确未提交，请在学校页面核对已有记录。")
+            target = dict(id=args.assignment_id, course_id=course, title=task["title"], due_at=task["due_at"])
+            if preview := actions.review(args, target, detail.get("updated_at")):
+                return preview
             submit_files(self.session, args, url, detail["title"])
-            if self.assignment(args)["status"] != "submitted":
+            args.waiting_for_record = True
+            receipt = self.assignment(args)
+            if receipt["id"] != args.assignment_id or receipt["title"] != task["title"] or receipt["status"] != "submitted":
                 raise CampusError("ACTION_UNVERIFIED", "已在页面交付，学校记录尚未确认，请查看作业详情。", 4)
             row.update(status="submitted", instruction="学校已返回已提交状态。")
         return row
@@ -186,6 +198,7 @@ class ServiceActions:
 
 def await_record(args, result, lookup):
     action_cli.portal(result, args, False)
+    args.waiting_for_record = True
     print(f'{result["instruction"]} {result["url"]}', file=sys.stderr, flush=True)
     deadline = time.monotonic() + args.wait
     while True:

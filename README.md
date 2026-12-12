@@ -74,7 +74,7 @@ xjtu agenda --next 7 --include lectures --include fairs --export-ics week.ics
 | 到学校页面交作业 | `xjtu lms assignments submit 作业编号 --open` |
 | 保存一门课的课件、作业附件和可下载回放 | `xjtu lms archive --course-id 课程编号 --output local-exports/课程.zip` |
 | 找空闲教室 | `xjtu classrooms search --campus 兴庆校区 --section 3` |
-| 预约图书馆座位 | `xjtu library reserve --area 区域码 --seat 座位号 --confirm` |
+| 预览图书馆预约 | `xjtu library reserve --area 区域码 --seat 座位号 --preview` |
 | 去订体育场馆 | `xjtu venues list`，再运行 `xjtu venues book --venue-id 场馆编号 --open` |
 | 办理本科评教 | `xjtu evaluations list`，用 `evaluations preview` 逐题核对选项、分值和评语，再用 `evaluations submit` 提交 |
 | 查余额、给校园卡充值 | `xjtu card balance`、`xjtu card recharge --open`。付款由本人在移动交通大学完成 |
@@ -93,9 +93,17 @@ xjtu library booking --json
 
 用 `xjtu auth accounts` 查看账号别名和已保存的网络。用 `xjtu --network direct schedule today` 单次指定直连。用 `xjtu auth logout --network webvpn` 只退出 WebVPN，省略网络会清除当前别名的全部本地会话。
 
+## 先预览，再办理
+
+预约、取消、切换图书馆校区和交作业文件时，先加 `--preview`。核对别名、目标和影响后，把它换成 `--confirm --preview-id 预览编号`。编号十分钟内有效，只能用一次。评教用 `evaluations preview` 预览，再用 `evaluations submit` 传入相同答卷和确认参数。
+
+JSON 成功时看 `meta.action`，失败时看 `error.action`。打开校方页面后还需本人办理。若结果未确认，只运行 `verify_command` 复查，别重复提交。场馆订单变动、同额充值流水都不能单独证明本次支付成功。
+
 ## 查作业和归档课程
 
-`xjtu auth status --all` 离线列出当前别名在直连和 WebVPN 下的站点状态。已保存的票据仍可能过期，需要在线核验时用 `auth refresh`。作业列表按上海时间筛选，起止日期均包含在内。无截止时间和提交状态未知可分别用 `--undated`、`--unknown` 查看。用 `xjtu lms clear-cache` 清除当前别名的课程及作业缓存。
+用 `xjtu schema --json` 查看命令树。Agent 可用 `xjtu schema lms assignments list --json` 离线读取参数和使用限制，无需登录。若按学期查作业返回 `meta.unmapped_courses` 大于零，去掉 `--term` 补查学期未知的课程。
+
+`xjtu auth status --all` 离线列出各站点和 WebVPN 网关（gateway）。已保存的票据仍可能过期，需要在线核验时用 `auth refresh`。作业列表按上海时间筛选，起止日期均包含在内。无截止时间和提交状态未知可分别用 `--undated`、`--unknown` 查看。用 `xjtu lms clear-cache` 清除当前别名的课程及作业缓存。
 
 ```console
 xjtu lms assignments list --term current --pending --due-from 2026-12-14 --due-to 2026-12-20
@@ -105,7 +113,7 @@ xjtu lms archive --course-id 102 --skip-video --max-bytes 50000000 --resume --ou
 
 请替换为本人可见的课程编号，提前创建私人导出目录。预检只读取元数据。仅需要资料活动时加 `--materials-only`。资源字节上限不含 ZIP 结构和清单，设置上限后会略过大小未知或超过剩余额度的文件。
 
-`--resume` 把已下载的完整文件保留在输出旁的 `.xjtu-parts-*` 目录。中断后用相同账号、网络和输出路径重跑，重新核验下载许可、文件信息及本地 SHA-256。成功后清理用过的文件，不覆盖已有 ZIP。放弃恢复时请自行删除对应的临时目录。不要共享临时目录或归档文件。
+`--resume` 在输出旁的 `.xjtu-parts-*` 目录保留可恢复文件。用相同账号、网络和路径重跑时，会复核权限、活动更新时间、文件信息和本地 SHA-256。缺少更新时间就重新下载。若校方替换内容却未更新任何元数据，建议去掉 `--resume` 重新归档。已有 ZIP 不会被覆盖。成功后清理已使用的文件，失效的旧文件可能保留，请妥善保管或删除。
 
 ## 让 Agent 帮你安排复习
 

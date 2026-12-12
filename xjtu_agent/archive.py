@@ -1,6 +1,7 @@
 """用同一账号的课程目录与下载许可生成一个包含清单的 ZIP。"""
 
 import hashlib
+from datetime import datetime
 import os
 import json
 from pathlib import Path
@@ -71,7 +72,7 @@ def _plan(api, args):
                     known += size or 0
                     unknown += int(size is None)
                     member = f"courses/{int(course['id'])}/{aid}/{rid}-{filename(name)}"
-                    downloads.append((row, resource, aid, item["type"], member))
+                    downloads.append((row, resource, aid, item["type"], member, item.get("updated_at")))
                     continue
                 skipped += 1
     return dict(
@@ -118,6 +119,17 @@ def _completed(parts, key, size):
             return path
 
 
+def _revision_key(kind, member, row, updated_at):
+    # A local checksum cannot detect a same-size replacement on LMS.
+    if not isinstance(updated_at, str) or len(updated_at) <= 10:
+        return None
+    try:
+        datetime.fromisoformat(updated_at)
+    except ValueError:
+        return None
+    return hashlib.sha256(json.dumps([kind, member, row, updated_at]).encode()).hexdigest()
+
+
 def make_archive(api, args):
     dest = Path(args.output).absolute() if args.output else None
     if not args.dry_run and (dest.exists() or dest.is_symlink()):
@@ -132,9 +144,9 @@ def make_archive(api, args):
     with TemporaryDirectory(dir=dest.parent, prefix=".xjtu-archive-") as directory:
         temp = Path(directory)
         with ZipFile(temp / "archive.zip", "w", ZIP_STORED, allowZip64=True) as archive:
-            for row, resource, aid, kind, member in downloads:
-                key = hashlib.sha256(json.dumps([kind, member, row]).encode()).hexdigest()
-                part = _completed(parts, key, row["size"]) if parts else None
+            for row, resource, aid, kind, member, updated_at in downloads:
+                key = _revision_key(kind, member, row, updated_at) if parts else None
+                part = _completed(parts, key, row["size"]) if key else None
                 if part:
                     reused += 1
                 else:
@@ -148,13 +160,13 @@ def make_archive(api, args):
                         api.archive_download(dict(resource, max_bytes=limit), part)
                     if row["size"] is not None and part.stat().st_size != row["size"]:
                         raise CampusError("UPSTREAM_FORMAT", "资源大小已变化，请重新预检。", 4)
-                    if parts:
+                    if key:
                         saved = parts / (key + "." + _digest(part))
                         os.replace(part, saved)
                         part = saved
                 archive.write(part, member)
                 row.update(status="saved", path=member, bytes=part.stat().st_size)
-                if parts:
+                if key:
                     completed.append(part)
                 else:
                     part.unlink()

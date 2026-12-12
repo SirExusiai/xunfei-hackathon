@@ -30,7 +30,8 @@ def courses(session, args, api):
         return [dict(id=r["id"], course=r["name"], term=term_code(r),
                      start_date=r.get("start_date"), end_date=r.get("end_date")) for r in api.get_my_courses()]
 
-    rows = cached(session, args, "courses:v2", 21600, load)
+    # v2 可能已丢弃缺少学期的课程，不能用于判定完整性。
+    rows = cached(session, args, "courses:v3", 21600, load)
     term = getattr(args, "term", None)
     if not term:
         return rows
@@ -44,7 +45,7 @@ def courses(session, args, api):
     args.selected_term = term
     args.unmapped_courses = sum(r["term"] is None for r in rows)
     if rows and args.unmapped_courses == len(rows):
-        raise CampusError("UPSTREAM_FORMAT", "思源学堂未返回可识别的学期。", 4)
+        raise CampusError("UPSTREAM_FORMAT", "没有可识别的学期，请用 xjtu lms courses 和 xjtu lms assignments list 取消学期筛选补查。", 4)
     return [r for r in rows if r["term"] == term]
 
 
@@ -53,6 +54,8 @@ def assignments(session, args, api, detail):
     if args.course_id is not None:
         selected = [r for r in selected if r["id"] == args.course_id]
         if not selected:
+            if getattr(args, "unmapped_courses", 0):
+                raise invalid("未在所选学期找到该课程，部分课程学期未知。请去掉 --term 后按课程编号补查。")
             raise invalid("指定课程不在本人的查询范围内，请查看 lms courses。")
     rows = []
     for course in selected:
