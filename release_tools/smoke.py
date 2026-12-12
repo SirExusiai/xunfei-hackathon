@@ -16,7 +16,7 @@ def check(executable):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("XJTU_", "PYTHON"))}
         env.update(XJTU_STATE_DIR=str(state), XJTU_MOCK_DATE="2026-12-11")
         # Do not depend on any Python installation or working checkout at runtime.
-        env["PATH"] = os.defpath if sys.platform != "win32" else str(Path(env["SystemRoot"]) / "System32")
+        env["PATH"] = os.defpath if sys.platform != "win32" else str(Path(env["SYSTEMROOT"]) / "System32")
 
         def invoke(*args, code=0):
             proc = subprocess.run([str(executable), *args], cwd=temp, env=env,

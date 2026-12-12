@@ -1,5 +1,6 @@
 """Build on the target OS. Only copy files from explicit distribution paths."""
 from importlib import metadata
+import hashlib
 import os
 from pathlib import Path
 import platform
@@ -101,6 +102,10 @@ def main():
                 for item in ("LICENSE", "THIRD_PARTY.md"):
                     archive.write(bundle / item, "xjtu-campus/" + item)
         print("Packaged:", output.name, output.stat().st_size)
+        for asset in sorted(OUT.iterdir()):
+            if asset.is_file():
+                with asset.open("rb") as stream:
+                    print("SHA256", asset.name, hashlib.file_digest(stream, "sha256").hexdigest())
 
 
 if __name__ == "__main__":
